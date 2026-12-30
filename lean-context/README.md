@@ -26,14 +26,14 @@ In Claude Code:
 
 ```text
 /plugin marketplace add khoadev109/lean-context
-/plugin install lean-context@khoa-plugins
+/plugin install lean-context@lean-context
 ```
 
 Or in a terminal:
 
 ```bash
 claude plugin marketplace add khoadev109/lean-context
-claude plugin install lean-context@khoa-plugins
+claude plugin install lean-context@lean-context
 ```
 
 Then start a new session, or run `/reload-plugins`. To check it, run `/lean-context:stats`. Right after the install it says that there are no events yet.
@@ -54,16 +54,16 @@ This loads the plugin for one session and installs nothing.
 Claude Code does not update third-party plugins by itself unless you turn that on.
 
 ```bash
-claude plugin marketplace update khoa-plugins
-claude plugin update lean-context@khoa-plugins
+claude plugin marketplace update lean-context
+claude plugin update lean-context@lean-context
 ```
 
 ### Disable or uninstall
 
 ```bash
-claude plugin disable lean-context@khoa-plugins
-claude plugin uninstall lean-context@khoa-plugins
-claude plugin marketplace remove khoa-plugins
+claude plugin disable lean-context@lean-context
+claude plugin uninstall lean-context@lean-context
+claude plugin marketplace remove lean-context
 ```
 
 Your handoffs and settings stay on disk. Delete the folders listed under [Files and privacy](#files-and-privacy) if you do not want them.

@@ -1,12 +1,12 @@
-# khoa-plugins
+# lean-context
 
-A small marketplace of plugins for [Claude Code](https://code.claude.com/docs/en/overview).
+A plugin for [Claude Code](https://code.claude.com/docs/en/overview) that keeps the main conversation small.
 
 | Plugin | Version | What it does |
 |---|---|---|
 | [lean-context](lean-context/README.md) | 1.0.0 | Keeps the main conversation small |
 
-## lean-context
+## What it does
 
 - **Long output stays in a file.** Claude sees the error lines, the end of the log and the path to the full text.
 - **Long sessions restart by themselves.** Claude saves a handoff, the session is cleared, and your next message continues from it. A compaction does the same, and you [choose the context limit](lean-context/README.md#change-the-context-limit).
@@ -20,7 +20,7 @@ In Claude Code:
 
 ```text
 /plugin marketplace add khoadev109/lean-context
-/plugin install lean-context@khoa-plugins
+/plugin install lean-context@lean-context
 ```
 
 Then start a new session, or run `/reload-plugins`. The plugin needs [Node.js](https://nodejs.org) on your `PATH`. It has been tested on Windows 11 only.

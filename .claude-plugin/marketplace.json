@@ -1,7 +1,7 @@
 {
-  "name": "khoa-plugins",
-  "owner": { "name": "Khoa Nguyen" },
-  "metadata": { "description": "Personal Claude Code plugins of Khoa Nguyen." },
+  "name": "lean-context",
+  "owner": { "name": "lean-context" },
+  "metadata": { "description": "The lean-context plugin for Claude Code." },
   "plugins": [
     {
       "name": "lean-context",
