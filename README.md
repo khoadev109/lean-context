@@ -4,7 +4,7 @@ A plugin for [Claude Code](https://code.claude.com/docs/en/overview) that keeps 
 
 | Plugin | Version | What it does |
 |---|---|---|
-| [lean-context](lean-context/README.md) | 1.0.0 | Keeps the main conversation small |
+| [lean-context](lean-context/README.md) | 1.1.0 | Keeps the main conversation small |
 
 ## What it does
 
