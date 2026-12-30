@@ -14,9 +14,20 @@ A **handoff** is a short Markdown file with the goal, the changed files, the dec
 
 ## Requirements
 
-- Claude Code with plugin support. Tested with 2.1.316 and 2.1.358.
+- Claude Code with plugin support. Tested with 2.1.316 and 2.1.358, see the table.
 - [Node.js](https://nodejs.org) on your `PATH`: the hooks run with `node`. Tested with Node 22. There are no npm packages to install.
 - Tested on Windows 11 only. macOS and Linux are untested.
+
+| Where | Tested |
+|---|---|
+| VS Code extension | yes, also in daily use |
+| Terminal | yes, in a real terminal session with both versions |
+| Claude Desktop | yes, in the app window (its own Claude Code version, 2.1.358) |
+| Visual Studio with the ClaudeVS extension | yes, inside Visual Studio 18 with ClaudeVS 5.0 (Claude Code 2.1.316) |
+| Other editors that open Claude Code in a terminal (JetBrains) | untested, they use the terminal version |
+| Claude Code on the web, Cowork | untested |
+
+Each test covered the shortened output, the plugin's commands, saving a handoff, the automatic `/clear` with a message and with a slash command, and a compaction.
 
 The automatic `/clear` needs a Claude Code version that loads hook modules. Without it, everything else works and Claude asks you to type `/clear`.
 
@@ -72,7 +83,7 @@ Your handoffs and settings stay on disk. Delete the folders listed under [Files 
 
 You do not have to do anything: the plugin works in the background. This is what a long session looks like:
 
-1. The context passes the limit (100,000 tokens unless you [change it](#change-the-context-limit)). Claude answers your message, then saves a handoff.
+1. The context passes the limit (150,000 tokens unless you [change it](#change-the-context-limit)). Claude answers your message, then saves a handoff.
 2. You send your next message, a slash command or a skill included. The plugin clears the session, loads the handoff and Claude's last reply, and sends your message again (or runs your command again).
 3. Claude continues with a small context.
 
@@ -84,6 +95,7 @@ You can also do it by hand:
 | `/lean-context:pickup [name]` | Loads a handoff and continues from its next steps |
 | `/lean-context:handoffs [--all]` | Lists the handoffs of this project, or of all projects |
 | `/lean-context:stats [--days N]` | Shows how much text was kept out of the context (last 30 days by default) |
+| `/lean-context:audit [--days N] [--all]` | Shows [what every request reads again](#find-what-makes-every-request-heavy) and which of it you did not use (last 14 days by default) |
 
 ### Continue a topic in a new session
 
@@ -94,6 +106,16 @@ The first message of a session decides which handoff is loaded:
 - **It starts with a tag:** `[topic: login-redirect] add a test` always loads that one. If it does not exist yet, the session takes that name.
 
 Only handoffs of the project you are in are loaded.
+
+### Find what makes every request heavy
+
+Before you type anything, a session already holds the system prompt, your `CLAUDE.md` files, the memory index, the skill list and the tools of every MCP server. Every request reads all of that again. `/lean-context:audit` shows, for the project you are in:
+
+- the size of this base context and its share of your cost;
+- each part of it, large instruction files by name;
+- the plugins, MCP servers and skills that were not used, whether other projects use them, and how to turn each one off.
+
+`--all` compares your projects instead. The command reads the session transcripts on your computer and turns nothing off by itself. The report itself becomes part of the conversation (about 1,500 tokens); the command adds nothing to sessions in which you do not run it.
 
 ## How it works
 
@@ -172,11 +194,11 @@ A simulation over 276 real sessions at Opus prices, compared with never clearing
 | `autoSaveTokens` | Cost | Number of clears |
 |---|---|---|
 | 80,000 | -2% to +20% | 214–359 |
-| 100,000 (default) | -4% to +7% | 148–197 |
-| **150,000** | **-5% to -1%** | 79–84 |
+| 100,000 | -4% to +7% | 148–197 |
+| **150,000 (default)** | **-5% to -1%** | 79–84 |
 | 200,000 | -5% to -1% | 49–57 |
 
-Use 150,000 if you work mostly with Sonnet or Opus. Keep 100,000 if you work with Haiku.
+The default suits Sonnet and Opus. Use 100,000 if you work mostly with Haiku.
 
 ## Configuration
 
@@ -191,28 +213,28 @@ If you set `LEAN_CONTEXT_DIR`, the file is `config.json` in that folder ([Files 
 
 ### Change the context limit
 
-The limit is the context size, in tokens, at which a handoff is saved and the next message starts in a clean session. It is 100,000 by default. To use 150,000:
+The limit is the context size, in tokens, at which a handoff is saved and the next message starts in a clean session. It is 150,000 by default. To use 100,000:
 
 ```json
 {
-  "handoff": { "autoSaveTokens": 150000 }
+  "handoff": { "autoSaveTokens": 100000 }
 }
 ```
 
-Write a plain number (`150000`, not `150k`). It applies from your next message, with no restart. [Which limit to choose](#which-limit-to-choose) compares the values. Keep it well below the size at which Claude Code compacts your model, otherwise the compaction comes first.
+Write a plain number (`100000`, not `100k`). It applies from your next message, with no restart. [Which limit to choose](#which-limit-to-choose) compares the values. Keep it well below the size at which Claude Code compacts your model, otherwise the compaction comes first.
 
 ### All settings
 
 ```json
 {
-  "handoff": { "autoSaveTokens": 150000 },
+  "handoff": { "autoSaveTokens": 100000 },
   "bash": { "tailLines": 25 }
 }
 ```
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `handoff.autoSaveTokens` | `100000` | context size at which a handoff is saved |
+| `handoff.autoSaveTokens` | `150000` | context size at which a handoff is saved |
 | `handoff.autoHandoff` | `"auto"` | `"suggest"` only reminds you, `"off"` does nothing |
 | `handoff.autoClear` | `true` | clear the session after a saved handoff |
 | `handoff.compactHandoff` | `true` | write the handoff before a compaction and clear at the next message |
@@ -271,7 +293,7 @@ A handoff describes your work and is stored outside your repository. Claude is t
 - A handoff is a summary of the work, not the conversation. A detail it left out is still in the old conversation: `/resume` opens it.
 - Only tool results are shortened. Your own long messages and Claude's replies stay in the context.
 - Command output is shortened for the Bash tool only. Commands run with the PowerShell tool on Windows are not touched.
-- The automatic clear has been seen working in the VS Code extension and in headless runs, not yet in Claude Desktop. Running your slash command again after a clear has been tested in headless runs only.
+- A slash command or skill that you created while the session was open may not run again after an automatic clear. Its text is then put back into the input box with a notice: send it once more.
 - Commands that keep running (`watch`, `dev`, `serve`, `start`), commands with `exit` and background commands are not shortened.
 - MCP results with images are left alone.
 - Snapshots list only files changed with Claude's edit tools, not files changed by shell commands or subagents.

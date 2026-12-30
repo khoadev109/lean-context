@@ -64,7 +64,7 @@ const DEFAULTS = {
     clearMessage: '', compactGuide: true, compactRecord: true, compactHandoff: true, freshHours: 12, pointerDays: 14, maxChars: 9500, autoSnapshot: true,
     // autoHandoff: UserPromptSubmit hook. 'auto' tells Claude to call the handoff skill once the context passes autoSaveTokens;
     // 'suggest' only asks it to suggest one; 'off'. It repeats only after the context grew reminderStepTokens more.
-    autoHandoff: 'auto', autoSaveTokens: 100000, reminderStepTokens: 50000,
+    autoHandoff: 'auto', autoSaveTokens: 150000, reminderStepTokens: 50000,
     // autoClear: once the last turn ended with a saved handoff, the next message starts in a clean session (scripts/autoclear.js):
     // when the context passed autoSaveTokens, after a compaction, or after a pause of coldMinutes (the prompt cache has expired) from coldMinTokens on.
     // Needs autoPickup, topicPickup and autoSnapshot.
@@ -120,12 +120,52 @@ function readSession(sessionId) {
   }
 }
 
-/** Merges `patch` into the notes of a session. */
+const LOCK_WAIT_MS = 1000;
+const LOCK_STALE_MS = 5000;
+
+/** Runs `work` while no other hook changes `file`: hooks of one session can run at the same time. */
+function locked(file, work) {
+  const lock = `${file}.lock`;
+  const end = Date.now() + LOCK_WAIT_MS;
+  let mine = false;
+  while (!mine && Date.now() < end) {
+    try {
+      fs.mkdirSync(lock);
+      mine = true;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmdirSync(lock); // left by a hook that was stopped
+      } catch {
+        // released in the meantime
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    }
+  }
+  try {
+    work(); // without the lock too: a note that may get lost is better than none
+  } finally {
+    if (mine) fs.rmdirSync(lock);
+  }
+}
+
+/** Merges `patch` into the notes of a session. `patch` may be a function that gets the current notes and returns the patch. */
 function writeSession(sessionId, patch) {
   const file = sessionStatePath(sessionId);
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ ...readSession(sessionId), ...patch }));
+    locked(file, () => {
+      const old = readSession(sessionId);
+      const text = JSON.stringify({ ...old, ...(typeof patch === 'function' ? patch(old) : patch) });
+      const part = `${file}.${process.pid}.part`;
+      try {
+        // Renamed into place, so that a hook that reads at this moment never sees half a file.
+        fs.writeFileSync(part, text);
+        fs.renameSync(part, file);
+      } catch {
+        fs.rmSync(part, { force: true });
+        fs.writeFileSync(file, text);
+      }
+    });
   } catch {
     // without the notes a hint may repeat; harmless
   }

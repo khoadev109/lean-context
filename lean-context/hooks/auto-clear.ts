@@ -24,13 +24,26 @@ async function ask($: EngineInterface, event: string, input: Record<string, stri
 
 type Command = { name: string; args: string }
 
+/** A terminal puts a dropped message back into the input box. It is sent again, so it must not stay there; anything else the user typed does. */
+async function emptyBox($: EngineInterface, text: string) {
+  try {
+    const box = await $.prompt.read()
+    if (box.text.trim() === text.trim()) await $.prompt.fill({ text: '', mode: 'replace' })
+  } catch {
+    // no input box here
+  }
+}
+
 async function restart($: EngineInterface, from: string, text: string, command?: Command) {
+  // At once, because /clear can take seconds and Enter would send the message twice. Not awaited: a host without a terminal may be slow to answer.
+  let emptied = emptyBox($, text)
   try {
     await $.command.run({ command: 'clear' })
     await ask($, 'clear-link', { session_id: await $.session.id(), from })
   } catch {
     // no clear: the message below goes to the old session, which still has its context
   }
+  emptied = emptied.then(() => emptyBox($, text))
   try {
     // A skill or slash command must run as one; sent as text, the model would only read its name.
     if (command) {
@@ -42,6 +55,7 @@ async function restart($: EngineInterface, from: string, text: string, command?:
   } catch {
     // reported below
   }
+  await emptied
   await $.prompt.fill({ text })
   await $.ui.log(`lean-context could not send your message again. Please send it once more: ${text}`)
 }

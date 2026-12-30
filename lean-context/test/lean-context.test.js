@@ -388,6 +388,12 @@ function transcript(name, usages) {
   return f;
 }
 const U = (n) => ({ input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: n, output_tokens: 50 });
+/** autoHandoff with a limit of 100k, whatever the default is. */
+const autoHandoff100k = (input) => withConfig({ handoff: { autoSaveTokens: 100000 } }, () => autoHandoff(input));
+
+test('the default limit is 150k', () => {
+  assert.equal(loadConfig().handoff.autoSaveTokens, 150000);
+});
 
 test('contextTokens sums the last assistant usage, ignores sidechains, and returns 0 when unknown', () => {
   const f = transcript('t1', [U(1000), U(5000)]);
@@ -428,7 +434,7 @@ test('autoHandoff skips slash commands, lists existing handoff names, and re-arm
 test('autoHandoff reminds again after a compaction, even when the next prompt is already over the limit', () => {
   const { sessionStart } = require('../scripts/hook');
   const repo = freshProject('auto-j');
-  const ask = (id, name, size) => autoHandoff({ transcript_path: transcript(name, [U(size)]), session_id: id, cwd: repo, prompt: 'go on' });
+  const ask = (id, name, size) => autoHandoff100k({ transcript_path: transcript(name, [U(size)]), session_id: id, cwd: repo, prompt: 'go on' });
   // the compaction event clears the mark: a small drop (140k to 105k) is enough
   assert.match(ask('j1', 'j1a', 140000), /about 140k/);
   assert.equal(ask('j1', 'j1b', 105000), '');
@@ -449,7 +455,7 @@ test('contextTokens uses the size after a compaction until the next answer, so /
   const { sessionStart } = require('../scripts/hook');
   const repo = freshProject('auto-k');
   const f = transcript('k1', [U(317000)]);
-  const ask = () => autoHandoff({ transcript_path: f, session_id: 'k1', cwd: repo, prompt: 'go on' });
+  const ask = () => autoHandoff100k({ transcript_path: f, session_id: 'k1', cwd: repo, prompt: 'go on' });
   assert.match(ask(), /about 317k/);
   fs.appendFileSync(f, JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: false, compactMetadata: { trigger: 'manual', preTokens: 317152, postTokens: 26820 } }) + '\n');
   sessionStart({ session_id: 'k1', cwd: repo, source: 'compact' });
@@ -504,9 +510,9 @@ test('/pickup name counts as the pickup: the next message does not load the same
 test('the auto handoff reminder keeps its step after the session is closed and resumed', () => {
   const repo = freshProject('res-c');
   const input = { session_id: 'res-4', cwd: repo, prompt: 'go', transcript_path: transcript('res-4', [U(120000)]) };
-  assert.match(autoHandoff(input), /context is now about/);
+  assert.match(autoHandoff100k(input), /context is now about/);
   sessionEnd({ session_id: 'res-4', cwd: repo, reason: 'other' });
-  assert.equal(autoHandoff(input), '');
+  assert.equal(autoHandoff100k(input), '');
 });
 
 test('hook text stays under the Claude Code limit, also with the reminder added, and keeps Next steps', () => {
@@ -827,6 +833,35 @@ test('after the automatic clear a short answer loads the handoff and the last re
   assert.equal(readSession('ac-link-new').topic, topic);
 });
 
+test('in a terminal the SessionStart hook runs after the module has linked the sessions: the link stays', () => {
+  const { sessionStart } = require('../scripts/hook');
+  const { repo, topic } = finishedTurn('ac-late');
+  sessionEnd({ session_id: 'ac-late', cwd: repo, reason: 'clear' });
+  assert.deepEqual(link({ session_id: 'ac-late-new', from: 'ac-late' }), { linked: true });
+  sessionStart({ session_id: 'ac-late-new', cwd: repo, source: 'clear' });
+  assert.equal(readSession('ac-late-new').cleared.auto, true);
+  assert.match(say('ac-late-new', repo, 'green'), new RegExp(`restored the handoff "${topic}"`));
+  // in the other order (VS Code, Claude Desktop) the module's note replaces that of the hook
+  const other = finishedTurn('ac-early');
+  sessionEnd({ session_id: 'ac-early', cwd: other.repo, reason: 'clear' });
+  sessionStart({ session_id: 'ac-early-new', cwd: other.repo, source: 'clear' });
+  assert.deepEqual(readSession('ac-early-new').cleared, { topic: other.topic, snapFile: '' });
+  link({ session_id: 'ac-early-new', from: 'ac-early' });
+  assert.equal(readSession('ac-early-new').cleared.auto, true);
+});
+
+test('hooks that write the notes of one session at the same time lose nothing', async () => {
+  const { spawn } = require('node:child_process');
+  const lib = JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib.js'));
+  const run = (i) => new Promise((done) => {
+    const code = `const { writeSession } = require(${lib}); for (let k = 0; k < 5; k++) writeSession('race', { ['w${i}_' + k]: 1 });`;
+    spawn(process.execPath, ['-e', code], { env: { ...process.env, LEAN_CONTEXT_DIR: root } }).on('exit', done);
+  });
+  await Promise.all(Array.from({ length: 6 }, (_, i) => run(i)));
+  assert.equal(Object.keys(readSession('race')).length, 30);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'state')).filter((f) => /^race\..*(lock|part)$/.test(f)), []);
+});
+
 test('after the automatic clear a [topic: other] tag wins, and a long handoff plus reply stays under the hook limit', () => {
   const a = finishedTurn('ac-tag');
   writeHandoff('other-work', a.repo, 'Other work', HOUR);
@@ -1138,4 +1173,81 @@ test('a retried compaction asks for no second handoff, and a new session is name
   compactSave({ ...s.input, trigger: 'auto', compact_summary: '## 1. Goal\n- Build the sales report page' });
   assert.deepEqual(compactPlan(s.input), {});
   assert.equal(readSession(s.id).topic, 'build-the-sales-report-comp');
+});
+
+// ---- /lean-context:audit (scripts/audit.js) ----
+const { report, skillSizes } = require('../scripts/audit');
+
+/** Runs `fn` with a Claude Code folder that holds these transcripts: { 'project/session.jsonl': [records] }. */
+function withClaudeDir(name, files, plugins, fn) {
+  const dir = path.join(root, name);
+  for (const [file, records] of Object.entries(files)) {
+    const full = path.join(dir, 'projects', file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  }
+  fs.mkdirSync(path.join(dir, 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins }));
+  const old = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    return fn();
+  } finally {
+    if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = old;
+  }
+}
+
+/** The records of a session: what the base context holds, then one request per entry of `requests` ({ tool uses, age in days }). */
+function auditSession(cwd, id, requests) {
+  const at = (days) => new Date(Date.now() - days * 24 * HOUR).toISOString();
+  const attach = (attachment) => ({ type: 'attachment', cwd, timestamp: at(1), attachment });
+  return [
+    attach({ type: 'instructions', files: [{ path: `${cwd}/CLAUDE.md`, content: 'x'.repeat(8000) }, { path: `${cwd}/MEMORY.md`, content: 'y'.repeat(400) }] }),
+    attach({ type: 'skill_listing', names: ['big:one', 'plain'], content: `- big:one: ${'d'.repeat(389)}\n- plain: ${'e'.repeat(792)}` }),
+    attach({ type: 'deferred_tools_delta', addedNames: ['mcp__used__a', 'mcp__idle__b', 'mcp__plugin_big_srv__c'], addedLines: ['mcp__used__a', `mcp__idle__b ${'z'.repeat(386)}`, 'mcp__plugin_big_srv__c'] }),
+    attach({ type: 'prompt_snapshot', systemPrompt: ['s'.repeat(4000)], tools: [{ name: 'Bash', description: 'b'.repeat(4000) }] }),
+    ...requests.map((r, i) => ({
+      type: 'assistant', cwd, timestamp: at(r.age || 0),
+      message: { id: `${id}-${i}`, content: (r.uses || []).map((u) => ({ type: 'tool_use', name: u, input: {} })), usage: { input_tokens: 0, cache_creation_input_tokens: i ? 0 : 20000, cache_read_input_tokens: i ? 20000 : 0, output_tokens: 0 } },
+    })),
+  ];
+}
+
+test('audit: shows the parts of the base context, what was not used, and how to turn it off', () => {
+  const repo = freshProject('audit-a').replace(/\\/g, '/');
+  const other = freshProject('audit-b').replace(/\\/g, '/');
+  const files = {
+    'a/s1.jsonl': auditSession(repo, 's1', [{ uses: ['mcp__used__a'] }, {}]),
+    // the same answer again, as in a resumed session: counted once
+    'a/s2.jsonl': auditSession(repo, 's1', [{}, {}, {}]).slice(4),
+    'b/s3.jsonl': auditSession(other, 's3', [{ uses: ['mcp__idle__b'] }]),
+  };
+  withClaudeDir('claude-audit', files, { 'big@shop': [{ installPath: path.join(root, 'nowhere') }] }, () => {
+    const text = report({ cwd: repo });
+    assert.match(text, /Base context: about 20,000 tokens/);
+    assert.match(text, /of the cost of 3 requests/);
+    assert.match(text, /CLAUDE\.md \| 2,000 \|/);
+    assert.match(text, /1 smaller instruction files \| 100 \|/);
+    assert.match(text, /\| plugin `big` \| \d+ \| not used \| `claude plugin disable big@shop` \|/);
+    assert.match(text, /\| MCP server `idle` \| 100 \| used 1 times \|/);
+    assert.doesNotMatch(text, /MCP server `used`/);
+    assert.match(text, /"skillOverrides": \{ "plain": "off" \}/);
+    assert.ok(text.length < 6000);
+    assert.match(report({ cwd: repo, all: true }), new RegExp(`\\| ${other} \\| 1 \\| 20,000 \\|`));
+  });
+});
+
+test('audit: counts requests by their own date, not by the date of the file', () => {
+  const repo = freshProject('audit-c').replace(/\\/g, '/');
+  withClaudeDir('claude-audit-old', { 'c/s4.jsonl': auditSession(repo, 's4', [{ age: 40, uses: ['mcp__idle__b'] }, { age: 39 }]) }, {}, () => {
+    assert.match(report({ cwd: repo }), /No sessions found for this project/);
+    assert.match(report({ cwd: repo, days: 60 }), /of the cost of 2 requests/);
+  });
+});
+
+test('audit: a skill description may have several lines, also with dashes', () => {
+  const sizes = skillSizes('- a:x: first\n- second line of a:x\n- b: text', ['a:x', 'b']);
+  assert.equal(sizes.get('a:x'), '- a:x: first\n- second line of a:x\n'.length);
+  assert.equal(sizes.get('b'), '- b: text\n'.length);
 });

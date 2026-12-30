@@ -317,7 +317,10 @@ function noteCleared(input, now = Date.now()) {
 function linkCleared(sessionId, root, now) {
   try {
     const c = JSON.parse(fs.readFileSync(clearedPath(), 'utf8'));
-    if (sameProject(c.root, root) && now - c.at <= LINK_MS) writeSession(sessionId, { cleared: { topic: c.topic, snapFile: c.snapFile } });
+    if (sameProject(c.root, root) && now - c.at <= LINK_MS) {
+      // In a terminal this hook runs beside or after the module's clear-link (autoclear.js), whose note says more: keep that one.
+      writeSession(sessionId, (old) => (old.cleared && old.cleared.auto ? {} : { cleared: { topic: c.topic, snapFile: c.snapFile } }));
+    }
     fs.rmSync(clearedPath(), { force: true });
   } catch {
     // nothing was cleared just now
