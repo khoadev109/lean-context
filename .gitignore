@@ -1,0 +1,21 @@
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+.idea/
+
+# Node (the plugin has no dependencies today)
+node_modules/
+coverage/
+*.log
+*.tmp
+
+# Local settings and secrets
+.claude/
+.env
+.env.*
+
+# Data the plugin writes, if LEAN_CONTEXT_DIR points inside the repo
+.lean-context/

@@ -1,0 +1,12 @@
+{
+  "name": "khoa-plugins",
+  "owner": { "name": "Khoa Nguyen" },
+  "metadata": { "description": "Personal Claude Code plugins of Khoa Nguyen." },
+  "plugins": [
+    {
+      "name": "lean-context",
+      "source": "./lean-context",
+      "description": "For Claude Code. Keeps long command output and big MCP results out of the context. Saves the work as a handoff when the context gets large or is compacted, then clears the session and loads the handoff again."
+    }
+  ]
+}
