@@ -11,6 +11,7 @@ const { handoffDir } = require('./handoff');
 const { contextTokens } = require('./autosave');
 
 const REPLY_CHARS = 3000;
+const SHORT_REPLY_CHARS = 600;
 const TAIL_BYTES = 2 * 1024 * 1024;
 // Commands that act on the current conversation, or on the handoffs themselves: clearing before them would defeat them.
 const KEEP = /^\s*\/(clear|compact|resume|rewind|btw|context|exit|quit|handoffs?|pickup|lean-context:[\w-]+)(?![\w:-])/i;
@@ -63,14 +64,17 @@ function check(input, now = Date.now()) {
   const id = String(input.session_id || 'unknown');
   const cfg = loadConfig().handoff;
   const no = (why) => ({ clear: false, why });
+  // isFinal: also no change of topic (scripts/switch.js) clears the session before this message.
+  const never = (why) => ({ clear: false, why, isFinal: true });
   const on = Boolean(cfg.autoClear && cfg.autoPickup && cfg.topicPickup && cfg.autoSnapshot);
   const state = readSession(id);
   // autosave.js words its instruction by this mark: without a running module the user still has to type /clear.
   if (Boolean(state.autoClearReady) !== on) writeSession(id, { autoClearReady: on });
-  if (!on) return no('switched off');
+  if (!on) return never('switched off');
   const prompt = String(input.prompt || '');
-  if (/^\s*[!#]/.test(prompt) || KEEP.test(prompt)) return no('a command that needs this session');
-  if (!state.topic || !state.transcript || !state.lastPromptAt || !(state.lastStopAt >= state.lastPromptAt)) return no('no finished turn');
+  if (/^\s*[!#]/.test(prompt) || KEEP.test(prompt)) return never('a command that needs this session');
+  if (!state.transcript || !state.lastPromptAt || !(state.lastStopAt >= state.lastPromptAt)) return never('no finished turn');
+  if (!state.topic) return no('no handoff');
   if (state.snapFile) return no('edits after the handoff');
   let savedAt = 0;
   try {
@@ -90,12 +94,17 @@ function check(input, now = Date.now()) {
   };
 }
 
-/** Tells the new session which handoff and which last reply to load with its first message. */
+/**
+ * Tells the new session what to load with its first message: the handoff and the last reply, or after a change of topic
+ * (`switchTo`, scripts/switch.js) the other handoff, if there is one, and only how to get back to the work before.
+ */
 function link(input) {
   const old = readSession(input.from);
-  if (!input.session_id || input.session_id === input.from || !old.topic) return { linked: false };
-  writeSession(input.from, { compactedAt: 0 }); // done: a resume of the old session is not cleared again for the same compaction
-  writeSession(input.session_id, { cleared: { topic: old.topic, snapFile: '', auto: true, reply: lastReply(old.transcript) || (old.compactedAt && old.compactReply) || '' }, autoClearReady: true });
+  const to = old.switchTo || null;
+  if (!input.session_id || input.session_id === input.from || (!old.topic && !to)) return { linked: false };
+  writeSession(input.from, { compactedAt: 0, switchTo: null }); // done: a resume of the old session is not cleared again for the same compaction
+  const reply = to && to.isSure ? '' : lastReply(old.transcript, to ? SHORT_REPLY_CHARS : REPLY_CHARS) || (old.compactedAt && old.compactReply) || '';
+  writeSession(input.session_id, { cleared: { topic: old.topic || '', snapFile: '', auto: true, reply, ...(to ? { to } : {}) }, autoClearReady: true });
   return { linked: true };
 }
 

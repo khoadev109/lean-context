@@ -32,6 +32,8 @@ HANDOFF
 - Always replace **Next steps**; drop what is done and what is no longer true. Leave out sections that did not change. The script sets the date.
 - When it prints "Nothing was written", correct the named block and send the patch again. Without a Bash tool, or when most of the file changed, write the whole file instead.
 
+**One topic per file.** Steps towards the same goal are one topic. When this conversation also holds work with another goal, save that in the handoff of its own topic (an existing one if it fits), the latest work last, and keep nothing about it in this file.
+
 The work may span several repositories. Do not run git or any other command to find the files: list them from this conversation. Use exactly these sections, concrete (bullets, no prose, no pasted command output). Target: the main file stays under ~80 lines and 8,500 characters, because pickup reads all of it every time and a longer text is shortened; put anything longer in an attachment (see "Attachments").
 
 0. **Header** — date (from "Today" above), a line `- Project: <Project root printed above>`, and the repositories touched.

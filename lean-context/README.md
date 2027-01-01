@@ -84,8 +84,10 @@ Your handoffs and settings stay on disk. Delete the folders listed under [Files 
 You do not have to do anything: the plugin works in the background. This is what a long session looks like:
 
 1. The context passes the limit (150,000 tokens unless you [change it](#change-the-context-limit)). Claude answers your message, then saves a handoff.
-2. You send your next message, a slash command or a skill included. The plugin clears the session, loads the handoff and Claude's last reply, and sends your message again (or runs your command again).
+2. You send your next message, a slash command or a skill included. The plugin clears the session, loads the handoff and Claude's last reply, and sends your message again (or runs your command again). If the message clearly names another saved handoff (its whole name, or two words of it), that one is loaded instead, together with the last reply and a note on how to go back.
 3. Claude continues with a small context.
+
+Each session also keeps to one topic. When your message turns to other work, the plugin does the same at once, whatever the size of the context: see [One topic per session](#one-topic-per-session).
 
 You can also do it by hand:
 
@@ -104,6 +106,10 @@ The first message of a session decides which handoff is loaded:
 - **It names the topic:** "fix the login redirect" loads the handoff `login-redirect`. One shared word is not enough ("fix the login button" loads nothing), unless it is the whole name or the message also says "continue". If several handoffs fit about equally, Claude lists them and you choose.
 - **It only says "continue":** the newest handoff of this project is loaded. "ok" counts only when it is the whole message.
 - **It starts with a tag:** `[topic: login-redirect] add a test` always loads that one. If it does not exist yet, the session takes that name.
+
+The tag and the name of a handoff also work [in the middle of a session](#one-topic-per-session).
+
+When Claude is asked to save by itself, it also gets the names of the handoffs of this project, so that known work goes into its own file.
 
 Only handoffs of the project you are in are loaded.
 
@@ -144,11 +150,44 @@ Over the limit, the handoff is kept up to date without you:
 - **In the middle of a long turn**, Claude is told to save and then go on.
 - **At the end of a turn**, the turn does not finish until the handoff covers it. Claude Code shows this as a stop hook that blocked.
 
+### One topic per session
+
+Text about other work is read again with every request and helps nobody. So the plugin looks at each message you send:
+
+| Your message | What happens |
+|---|---|
+| starts with `[topic: name]` of another topic | The work so far is saved, the session is cleared, and only that handoff is loaded. A new name starts a new topic. |
+| names another saved handoff | The same, after Claude has confirmed that you really turn to that work and do not only mention it. |
+| names nothing, but is about something else | A small, fast model compares the message with the goal, your last requests and the end of the last reply. If it finds other work, Claude confirms it as above. The new session starts without a handoff, or with the one that fits. |
+| goes on with the work, or could | Nothing. In doubt the session goes on. |
+
+- **Confirming and saving are one side request.** It reads the whole conversation from the prompt cache and adds nothing to it. If it cannot save the work, the session is not cleared.
+- **Each topic gets its own handoff**, also when one session held several. Work on a topic that has a handoff goes into that file. What was there is kept.
+- **The new session gets one line about the work before**, with the command that loads it, in case the change was a mistake. The old conversation stays available through `/resume`.
+- **The small model is asked only** once the conversation has added 20,000 tokens, and not for commands, for messages of up to three words or for "continue". It delays such a message by one to two seconds.
+
+The conditions of the automatic clear hold here too: the last turn is finished, no subagent is running, no attachment. Set `handoff.topicSwitch` to `"named"` to react only to tags and names, or to `"off"`.
+
+### When a session ends
+
+| How it ends | What the plugin does |
+|---|---|
+| You type `/clear` | Claude writes the handoffs first, from the whole conversation. The clear waits for it, usually 5 to 20 seconds. |
+| You close the tab or window, or type `/exit` | The session closes at once. A background process writes the handoffs, usually within half a minute. |
+| The process is killed, or the computer goes off | The next session you start in the same project does it. |
+
+- **One file per topic.** Claude gets the conversation and the names and goals of your saved handoffs. It groups the work by goal, puts known work into its existing handoff and gives new work a new one. The latest work is the newest file, so "continue" loads it.
+- **Only when there is something to save:** the session has edited files, or added 20,000 tokens, since the last handoff.
+- **The background process** is a `claude -p` on Sonnet without tools, hooks or plugins. It reads your messages, Claude's answers and the names of the edited files, not the tool output, at most about 30,000 tokens. Sessions started by scripts (`claude -p`, the Agent SDK) are not saved.
+- If you start a new session while it still writes, a first message that asks for a handoff waits for it.
+
+Set `handoff.saveOnClear` or `handoff.saveOnClose` to `false` to switch this off.
+
 ### When Claude Code compacts
 
 Claude Code compacts the conversation when it is nearly full, or when you type `/compact`. The plugin then does the same as at the limit:
 
-1. **Before the compaction**, while the whole conversation is still there, Claude writes the handoff. This is a side request: it reads the conversation from the prompt cache and adds nothing to it. The compaction waits for it.
+1. **Before the compaction**, while the whole conversation is still there, Claude writes the handoff, one for each topic the session worked on. This is a side request: it reads the conversation from the prompt cache and adds nothing to it. The compaction waits for it.
 2. The compaction runs as usual. A running turn needs it to go on, so it is not replaced by a clear at once.
 3. If Claude goes on working after the compaction, it updates the handoff before the turn ends.
 4. Your next message starts in a clean session with the handoff loaded.
@@ -157,7 +196,7 @@ When the handoff cannot be written beforehand (the conversation no longer fits i
 
 The side request costs about as much as one more turn at that context size. To keep Claude Code's own behaviour, set `handoff.compactHandoff` to `false`.
 
-If you type `/clear` yourself and forget the handoff, there is a safety net. After each turn with unsaved edits, the plugin writes a snapshot: the edited files, a `git diff --stat` and your last request. It holds no decisions or next steps, so a handoff is still better.
+If a session ends and its handoff cannot be written, for example without a network, there is a safety net. After each turn with unsaved edits, the plugin writes a snapshot: the edited files, a `git diff --stat` and your last request. It holds no decisions or next steps, so a handoff is still better.
 
 ### Subagents
 
@@ -238,6 +277,11 @@ Write a plain number (`100000`, not `100k`). It applies from your next message, 
 | `handoff.autoHandoff` | `"auto"` | `"suggest"` only reminds you, `"off"` does nothing |
 | `handoff.autoClear` | `true` | clear the session after a saved handoff |
 | `handoff.compactHandoff` | `true` | write the handoff before a compaction and clear at the next message |
+| `handoff.topicSwitch` | `"auto"` | start a clean session when a message turns to other work; `"named"` reacts only to tags and names of handoffs, `"off"` never |
+| `handoff.switchMinTokens` | `20000` | tokens the conversation must have added before the small model is asked, and before the end of a session without edits is saved |
+| `handoff.saveOnClear` | `true` | save the work before a `/clear` you type |
+| `handoff.saveOnClose` | `true` | save the work in the background when a session is closed in another way |
+| `handoff.closeModel` | `"sonnet"` | the model for that |
 | `handoff.topicPickup` | `true` | load a handoff that fits the first message |
 | `handoff.autoSnapshot` | `true` | write the snapshot after each turn with unsaved edits |
 | `handoff.compactRecord` | `true` | copy the last requests, reply and edited files before a compaction |
@@ -255,14 +299,15 @@ All settings and their defaults are in `DEFAULTS` in [`scripts/lib.js`](scripts/
 | To stop | Set |
 |---|---|
 | the automatic `/clear` only | `{ "handoff": { "autoClear": false } }` |
-| the handoff and clear around a compaction | `{ "handoff": { "compactHandoff": false } }` |
+| the handoff and clear around a compaction, at a change of topic and at the end of a session | `{ "handoff": { "compactHandoff": false } }` |
+| only the clear at a change of topic | `{ "handoff": { "topicSwitch": "off" } }` |
 | the automatic handoff and the automatic `/clear` | `{ "handoff": { "autoHandoff": "off", "autoClear": false } }` |
 | the subagents that start by themselves | `{ "delegate": { "enabled": false } }` |
 | shortened command output | `{ "bash": { "enabled": false } }` |
 
 ## Files and privacy
 
-The plugin's scripts make no network requests. Everything they store stays on your computer:
+The plugin's scripts make no network requests. Its side requests (writing a handoff, comparing topics, saving a closed session) go through Claude Code to the model provider you already use, and count towards your usage. Everything the plugin stores stays on your computer:
 
 | What | Kept for |
 |---|---|
@@ -291,6 +336,8 @@ A handoff describes your work and is stored outside your repository. Claude is t
 ## Limits
 
 - A handoff is a summary of the work, not the conversation. A detail it left out is still in the old conversation: `/resume` opens it.
+- A change of topic can be missed or, rarely, seen where there is none. `[topic: name]` settles it; the first answer after a wrong change can load the earlier handoff again.
+- The handoff of a closed window is written without the tool output, so it can hold less detail than one written before a `/clear`.
 - Only tool results are shortened. Your own long messages and Claude's replies stay in the context.
 - Command output is shortened for the Bash tool only. Commands run with the PowerShell tool on Windows are not touched.
 - A slash command or skill that you created while the session was open may not run again after an automatic clear. Its text is then put back into the input box with a notice: send it once more.

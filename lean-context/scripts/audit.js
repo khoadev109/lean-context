@@ -8,8 +8,7 @@ const { fwd } = require('./lib');
 const { projectRoot } = require('./handoff');
 
 const DAY = 24 * 3600 * 1000;
-// Cost in units of one uncached input token; the ratios are the same for all Claude models.
-const READ = 0.1;
+// Cost in units of one uncached input token. Only the price of a cache read differs between the models.
 const WRITE_5M = 1.25;
 const WRITE_1H = 2;
 const OUTPUT = 5;
@@ -18,6 +17,14 @@ const BIG_FILE = 1000;
 const SELF = 'lean-context';
 
 const tokens = (chars) => Math.round(chars / 4);
+
+/** Price of a cache read: 0.1, except for the models with a cheaper one (Anthropic price list, December 2026). */
+function readRate(model) {
+  if (/(fable|mythos)-5-[12](?!\d)/.test(model)) return 0.025;
+  if (/(opus|sonnet)-5-[56](?!\d)/.test(model)) return 0.05;
+  return 0.1;
+}
+
 const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const isUnder = (dir, root) => {
   const a = fwd(dir).toLowerCase().replace(/\/+$/, '');
@@ -218,9 +225,10 @@ function scan({ file, sub }, since, seenRequests) {
     if (at < since) continue;
     const long = (u.cache_creation || {}).ephemeral_1h_input_tokens || 0;
     const rate = write ? (long * WRITE_1H + (write - long) * WRITE_5M) / write : 0;
-    s.cost += (u.input_tokens || 0) + read * READ + write * rate + (u.output_tokens || 0) * OUTPUT;
+    const readPrice = readRate(m.model || '');
+    s.cost += (u.input_tokens || 0) + read * readPrice + write * rate + (u.output_tokens || 0) * OUTPUT;
     const baseRead = Math.min(s.first, read);
-    s.baseCost += baseRead * READ + Math.min(s.first - baseRead, write) * rate;
+    s.baseCost += baseRead * readPrice + Math.min(s.first - baseRead, write) * rate;
   }
   return s;
 }
@@ -389,4 +397,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { report, scan, skillSizes };
+module.exports = { report, scan, skillSizes, readRate };

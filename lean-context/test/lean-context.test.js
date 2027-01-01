@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const base = process.env.LEAN_CONTEXT_DIR || path.join(require('node:os').tmpdir(), 'lean-context');
 const root = path.join(base, `test-${process.pid}`);
 process.env.LEAN_CONTEXT_DIR = root;
+process.env.LEAN_CONTEXT_BACKGROUND = '1'; // no test starts the background save of a closed session
 fs.mkdirSync(root, { recursive: true });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -741,9 +742,8 @@ const { check, link, lastReply } = require('../scripts/autoclear');
 const { writeSession } = require('../scripts/lib');
 
 /** A session whose last turn ended `idleMs` ago, with a context of `tokens` and a handoff saved in that turn. */
-function finishedTurn(id, { tokens = 150000, idleMs = 1000, saved = true, edits = false } = {}) {
+function finishedTurn(id, { tokens = 150000, idleMs = 1000, saved = true, edits = false, topic = `topic-${id}` } = {}) {
   const repo = freshProject(id);
-  const topic = `topic-${id}`;
   const tr = path.join(root, `${id}.jsonl`);
   const ended = Date.now() - idleMs;
   const rec = (o) => JSON.stringify(o);
@@ -771,7 +771,7 @@ test('auto clear: only after a turn that saved the handoff, with a large context
   assert.match(yes.notice, /\/resume/);
   assert.equal(readSession('ac-yes').autoClearReady, true);
   for (const p of ['/clear', '/compact keep it', '/lean-context:handoffs', '/handoff x', '!ls', '# note']) assert.equal(ask('ac-yes', p).clear, false, p);
-  for (const p of ['/peerloop review', '/code-review', '/frontend-design:frontend-design fix it']) assert.equal(ask('ac-yes', p).clear, true, p);
+  for (const p of ['/invoicer review', '/code-review', '/frontend-design:frontend-design fix it']) assert.equal(ask('ac-yes', p).clear, true, p);
   finishedTurn('ac-old', { saved: false });
   assert.match(ask('ac-old').why, /older/);
   finishedTurn('ac-edits', { edits: true });
@@ -876,6 +876,29 @@ test('after the automatic clear a [topic: other] tag wins, and a long handoff pl
   assert.ok(text.length <= HOOK_TEXT_CAP, `${text.length}`);
   assert.match(text, /LAST STEP/);
   assert.match(text, /END QUESTION\?/);
+});
+
+test('after the automatic clear a message that clearly names another handoff loads that one, with a way back', () => {
+  const a = finishedTurn('ac-other', { topic: 'crm-report' });
+  writeHandoff('invoicer', a.repo, 'Export the monthly bills as PDF', HOUR);
+  writeHandoff('login-redirect', a.repo, 'Keep the return page after sign-in, icon buttons, table header', HOUR);
+  let n = 0;
+  const first = (prompt) => {
+    n += 1;
+    link({ session_id: `ac-other-${n}`, from: 'ac-other' });
+    return { text: say(`ac-other-${n}`, a.repo, prompt), topic: readSession(`ac-other-${n}`).topic };
+  };
+  const named = first('is there news on the invoicer export?');
+  assert.match(named.text, /restored the handoff "invoicer"/);
+  assert.match(named.text, /"lean-context:pickup" and "crm-report"/);
+  assert.match(named.text, /<last_reply>\nShould the door be blue or green\?/);
+  assert.equal(named.topic, 'invoicer'); // the next save goes into the right file
+  assert.equal(first('the login redirect is still wrong').topic, 'login-redirect');
+  // these go on with the cleared work
+  assert.equal(first('green').topic, 'crm-report');
+  assert.equal(first('put the crm report into invoicer').topic, 'crm-report'); // both are named
+  assert.equal(first('/invoicer review').topic, 'crm-report'); // a command, not a topic
+  assert.equal(first('make the icon buttons and the table header of the login page bigger').topic, 'crm-report'); // one word of the name, the rest from the goal
 });
 
 // ---- several handoffs fit: the user chooses ----
@@ -1003,12 +1026,14 @@ const { midTurn, stopReason } = require('../scripts/autosave');
 const { toolPost, stop: stopHook, preCompact: preCompactHook } = require('../scripts/hook');
 
 test('over the limit a turn is asked to save in the middle, once per step, never for a subagent', () => {
-  const { tr, repo } = finishedTurn('mid-1', { saved: false, tokens: 170000 });
+  const { tr, repo, topic } = finishedTurn('mid-1', { saved: false, tokens: 170000 });
   const call = (extra = {}) => midTurn({ session_id: 'mid-1', cwd: repo, transcript_path: tr, tool_name: 'Bash', tool_input: {}, ...extra });
   writeSession('mid-1', { promptTokens: 90000, midMark: 0 });
   assert.equal(call({ agent_id: 'a1' }), '');
   assert.equal(call({ tool_name: 'Skill', tool_input: { skill: 'lean-context:handoff' } }), '');
-  assert.match(call(), /in the middle of this turn/);
+  const mid = call();
+  assert.match(mid, /in the middle of this turn/);
+  assert.match(mid, new RegExp(`Existing handoffs of this project: ${topic}\\.`));
   assert.equal(call(), '');
   writeSession('mid-1', { promptTokens: 160000, midMark: 0 }); // started over the limit and grew only a little
   assert.equal(call(), '');
@@ -1022,6 +1047,7 @@ test('over the limit the turn does not end before the handoff is saved, and it i
   const late = finishedTurn('stop-1', { saved: false, tokens: 170000 });
   const input = { session_id: 'stop-1', cwd: late.repo, transcript_path: late.tr };
   assert.match(stopReason(input), /does not cover the latest work/);
+  assert.match(stopReason(input), new RegExp(`Existing handoffs of this project: ${late.topic}\\. If the work belongs to one of them`));
   assert.equal(stopHook(input).decision, 'block');
   assert.equal(stopHook({ ...input, stop_hook_active: true }), null);
   const done = finishedTurn('stop-2', { tokens: 170000 });
@@ -1048,8 +1074,8 @@ test('before a compaction the last requests, reply and topic are copied to a fil
 test('a command run again after the automatic clear loads the handoff; another first command does not', () => {
   const { repo, topic } = finishedTurn('cmd-old');
   link({ session_id: 'cmd-new', from: 'cmd-old' });
-  assert.match(say('cmd-new', repo, '/peerloop review'), new RegExp(`restored the handoff "${topic}"`));
-  assert.equal(say('cmd-plain', repo, '/peerloop review'), '');
+  assert.match(say('cmd-new', repo, '/invoicer review'), new RegExp(`restored the handoff "${topic}"`));
+  assert.equal(say('cmd-plain', repo, '/invoicer review'), '');
 });
 
 test('a slash command is recorded as typed, without the clears', () => {
@@ -1176,7 +1202,7 @@ test('a retried compaction asks for no second handoff, and a new session is name
 });
 
 // ---- /lean-context:audit (scripts/audit.js) ----
-const { report, skillSizes } = require('../scripts/audit');
+const { report, scan, skillSizes, readRate } = require('../scripts/audit');
 
 /** Runs `fn` with a Claude Code folder that holds these transcripts: { 'project/session.jsonl': [records] }. */
 function withClaudeDir(name, files, plugins, fn) {
@@ -1246,8 +1272,303 @@ test('audit: counts requests by their own date, not by the date of the file', ()
   });
 });
 
+test('audit: a cache read is counted at the price of its model', () => {
+  for (const [model, rate] of [['claude-opus-5-6', 0.05], ['claude-opus-5-5[1m]', 0.05], ['claude-sonnet-5-6', 0.05], ['claude-fable-5-2', 0.025], ['claude-opus-5', 0.1], ['claude-sonnet-5-20260101', 0.1], ['claude-haiku-5-5', 0.1], ['', 0.1]]) {
+    assert.equal(readRate(model), rate, model);
+  }
+  const file = path.join(root, 'audit-price.jsonl');
+  const costOf = (model) => {
+    fs.writeFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { id: model, model, content: [], usage: { cache_read_input_tokens: 100000 } } }) + '\n');
+    return scan({ file, sub: false }, 0, new Set()).cost;
+  };
+  assert.equal(Math.round(costOf('claude-opus-5-6')), 5000);
+  assert.equal(Math.round(costOf('claude-opus-5')), 10000);
+});
+
 test('audit: a skill description may have several lines, also with dashes', () => {
   const sizes = skillSizes('- a:x: first\n- second line of a:x\n- b: text', ['a:x', 'b']);
   assert.equal(sizes.get('a:x'), '- a:x: first\n- second line of a:x\n'.length);
   assert.equal(sizes.get('b'), '- b: text\n'.length);
+});
+
+// ---- one topic per session (scripts/topics.js, scripts/switch.js) ----
+const { mergeHandoff, parseTopics } = require('../scripts/topics');
+const { OTHER, SAME, decide, endPlan, endSave, switchSave } = require('../scripts/switch');
+
+const section = (goal, step) => `## 1. Goal\n- ${goal}\n\n## 5. Next steps\n- ${step}`;
+const handoffText = (name) => fs.readFileSync(path.join(handoffDir(), `${name}.md`), 'utf8');
+
+/** A finished turn in a small session: `added` tokens since its first request, and a handoff that is older than the turn. */
+function topicSession(id, { topic = `${id}-work`, added = 30000, saved = false } = {}) {
+  const s = finishedTurn(id, { topic, tokens: 50000 + added, saved });
+  const first = JSON.stringify({ type: 'assistant', message: { content: [], usage: { input_tokens: 50000, output_tokens: 0 } } });
+  fs.writeFileSync(s.tr, `${first}\n${fs.readFileSync(s.tr, 'utf8')}`);
+  const input = { session_id: id, cwd: s.repo };
+  return { ...s, input, say: (prompt, more = {}) => decide({ ...input, prompt, ...more }) };
+}
+
+test('the answer of the fork is split into topics', () => {
+  const two = parseTopics(`NEXT: invoicer\n\n=== TOPIC: CRM Report\n${section('a', 'b')}\n\n**=== TOPIC: login-redirect ===**\n${section('c', 'd')}`);
+  assert.equal(two.next, 'invoicer');
+  assert.deepEqual(two.topics.map((t) => t.name), ['crm-report', 'login-redirect']);
+  assert.match(two.topics[1].text, /^## 1\. Goal\n- c/);
+  assert.equal(parseTopics('SAME').same, true);
+  assert.equal(parseTopics('**SAME**.').same, true);
+  assert.equal(parseTopics('NEXT: new\nNOTHING').nothing, true);
+  assert.deepEqual(parseTopics('Sure, I go on with the task.').topics, []);
+});
+
+test('before a compaction the work goes into the file of its own topic, not into that of the session', () => {
+  const { compactPlan, compactSave } = require('../scripts/hook');
+  const s = compactSession('topics-split', { topic: 'topics-report' });
+  writeHandoff('topics-report', s.project, 'Report pages', HOUR);
+  writeHandoff('topics-listing', s.project, 'Sell the skill', HOUR);
+  fs.appendFileSync(s.handoff('topics-listing'), '\n## 5. Next steps\n- an older step\n');
+  const { prompt } = compactPlan(s.input);
+  assert.match(prompt, /- topics-listing: Sell the skill/);
+  assert.match(prompt, /<handoff name="topics-report">/);
+  assert.doesNotMatch(prompt, /<handoff name="topics-listing">/);
+  compactSave({ ...s.input, trigger: 'auto', compact_summary: `=== TOPIC: topics-listing\n${section('Sell it', 'write the listing')}\n\n=== TOPIC: topics-report\n${section('Report pages', 'test the report')}` });
+  // not seen by the fork: added to, nothing lost
+  assert.match(handoffText('topics-listing'), /Sell the skill[\s\S]*- write the listing\n- an older step/);
+  assert.doesNotMatch(handoffText('topics-listing'), /test the report/);
+  assert.match(handoffText('topics-report'), /test the report/);
+  assert.doesNotMatch(handoffText('topics-report'), /write the listing/);
+  // the session goes on with the topic of the latest work
+  assert.equal(readSession(s.id).topic, 'topics-listing');
+  assert.equal(check({ session_id: s.id, prompt: 'go on' }).topic, 'topics-listing');
+});
+
+test('a topic name of another project is never overwritten, and a session without a topic uses the saved one', () => {
+  const { compactPlan, compactSave } = require('../scripts/hook');
+  const other = freshProject('topics-elsewhere');
+  writeHandoff('topics-shared', other, 'Work of the other project', 0);
+  const s = compactSession('topics-none');
+  writeHandoff('topics-known', s.project, 'Known work', HOUR);
+  assert.match(compactPlan(s.input).prompt, /Names taken by other projects[^\n]*topics-shared/);
+  compactSave({ ...s.input, trigger: 'auto', compact_summary: `=== TOPIC: topics-known\n${section('Known work', 'x1')}\n=== TOPIC: topics-shared\n${section('Mine', 'x2')}` });
+  assert.equal(readSession(s.id).topic, 'topics-known');
+  assert.match(handoffText('topics-shared'), /Work of the other project/);
+  assert.doesNotMatch(handoffText('topics-shared'), /x2/);
+  assert.match(handoffText('topics-shared-topi'), /x2/);
+});
+
+test('without a fork the summary names its topic; PreCompact asks for it', () => {
+  const s = compactSession('topics-summary', { topic: 'topics-old' });
+  writeHandoff('topics-old', s.project, 'Old work', HOUR);
+  writeHandoff('topics-other', s.project, 'Other work', HOUR);
+  assert.match(preCompactHook({ session_id: s.id, cwd: s.project }).rawText, /"Topic: name"[\s\S]*topics-other/);
+  s.compact({ compact_summary: `<summary>Topic: topics-other\n\n${section('Other work', 'paint')}</summary>` });
+  assert.match(handoffText('topics-other'), /- paint/);
+  assert.doesNotMatch(handoffText('topics-old'), /paint/);
+});
+
+test('adding to a handoff keeps its text, puts new steps first and repeats no line', () => {
+  const out = mergeHandoff('# H\n\n## 1. Goal\n- old goal\n\n## 3. Decisions made\n- chose A\n\n## 5. Next steps\n- old step\n', '## 1. Goal\n- new goal\n\n## 2. Files changed\n- x.js\n\n## 3. Decisions made\n- chose A\n- chose B\n\n## 5. Next steps\n- new step\n- old step');
+  assert.equal(out, '# H\n\n## 1. Goal\n- old goal\n\n## 3. Decisions made\n- chose A\n- chose B\n\n## 5. Next steps\n- new step\n- old step\n\n## 2. Files changed\n- x.js\n');
+});
+
+test('a [topic: other] tag in the middle of a session saves the work and starts a clean session, whatever the size', () => {
+  const s = topicSession('sw-tag', { added: 500 });
+  assert.equal(s.say(`[topic: ${s.topic}] go on with it please`).fork, undefined); // the topic of this session
+  const plan = s.say('[topic: brand-new] build the other thing');
+  assert.equal(plan.clear, false);
+  assert.equal(plan.judge, false);
+  assert.doesNotMatch(plan.fork, /SAME/); // an order, nothing to decide
+  const saved = switchSave({ ...s.input, ...plan, summary: `=== TOPIC: ${s.topic}\n${section('Paint the door', 'second coat')}` });
+  assert.equal(saved.clear, true);
+  assert.match(saved.notice, /"brand-new"/);
+  assert.match(handoffText(s.topic), /second coat/);
+  link({ session_id: 'sw-tag-new', from: 'sw-tag' });
+  const text = say('sw-tag-new', s.repo, '[topic: brand-new] build the other thing');
+  assert.doesNotMatch(text, /Paint the door|Should the door/);
+  assert.equal(readSession('sw-tag-new').topic, 'brand-new');
+  // only a conversation without edits and without a topic may end with nothing saved
+  const edited = topicSession('sw-tag-edits', { topic: '', added: 500 });
+  const nothing = { ...edited.input, judge: false, target: 'brand-new', summary: 'NOTHING' };
+  assert.match(edited.say('[topic: brand-new] build it').fork, /NOTHING/);
+  assert.equal(switchSave(nothing).clear, true);
+  writeSession('sw-tag-edits', { snapFile: 'x/auto.md', switchTo: null });
+  assert.doesNotMatch(edited.say('[topic: brand-new] build it').fork, /NOTHING/);
+  assert.equal(switchSave(nothing).clear, false);
+  // with an up-to-date handoff nothing has to be written
+  const done = topicSession('sw-tag-saved', { added: 500, saved: true });
+  assert.equal(done.say('[topic: brand-new] build it').clear, true);
+});
+
+test('the name of another handoff switches only when the fork agrees', () => {
+  const s = topicSession('sw-name');
+  writeHandoff('garden-fence', s.repo, 'Build the fence', HOUR);
+  const plan = s.say('now the garden fence, please');
+  assert.equal(plan.target, 'garden-fence');
+  assert.match(plan.fork, /<message>\nnow the garden fence, please\n<\/message>/);
+  assert.equal(switchSave({ ...s.input, ...plan, summary: 'SAME' }).clear, false);
+  assert.ok(!readSession('sw-name').switchTo);
+  assert.equal(switchSave({ ...s.input, ...plan, summary: 'I will now build the fence.' }).clear, false); // no usable answer
+  assert.equal(switchSave({ ...s.input, ...plan, summary: 'NEXT: garden-fence\nI forgot the handoff' }).clear, false); // not saved: never cleared
+  assert.equal(switchSave({ ...s.input, ...plan, summary: `NEXT: garden-fence\n=== TOPIC: ${s.topic}\n${section('Paint the door', 'dry it')}` }).clear, true);
+  assert.equal(link({ session_id: 'sw-name-new', from: 'sw-name' }).linked, true);
+  const text = say('sw-name-new', s.repo, 'now the garden fence, please');
+  assert.match(text, /restored the handoff "garden-fence"/);
+  assert.match(text, new RegExp(`"lean-context:pickup" and "${s.topic}"`));
+  assert.doesNotMatch(text, /Should the door|dry it/); // nothing of the old work comes along
+  assert.equal(readSession('sw-name-new').topic, 'garden-fence');
+  assert.ok(!readSession('sw-name').switchTo);
+});
+
+test('a message without any name goes to the small model first, and only from a certain size on', () => {
+  const s = topicSession('sw-auto');
+  const message = 'write a script that renames my holiday photos';
+  const first = s.say(message);
+  assert.deepEqual(first.classify.labels, [SAME, OTHER]);
+  assert.match(first.classify.text, /paint the door/);
+  assert.match(first.classify.text, /NEW MESSAGE: write a script/);
+  for (const label of ['', SAME]) assert.equal(s.say(message, { label }).fork, undefined);
+  const plan = s.say(message, { label: OTHER });
+  assert.equal(plan.judge, true);
+  assert.equal(switchSave({ ...s.input, ...plan, summary: `NEXT: new\n=== TOPIC: ${s.topic}\n${section('Paint the door', 'dry it')}` }).clear, true);
+  link({ session_id: 'sw-auto-new', from: 'sw-auto' });
+  const text = say('sw-auto-new', s.repo, message);
+  assert.match(text, /No handoff was loaded/);
+  assert.equal(readSession('sw-auto-new').topic, '');
+
+  for (const p of ['ok', 'green', 'continue', '/code-review the last change now', 'yes do that']) assert.equal(s.say(p).classify, undefined, p);
+  assert.equal(topicSession('sw-small', { added: 5000 }).say(message).classify, undefined);
+  withConfig({ handoff: { topicSwitch: 'named' } }, () => assert.equal(s.say(message).classify, undefined));
+  withConfig({ handoff: { topicSwitch: 'off' } }, () => assert.equal(s.say('[topic: x] go').fork, undefined));
+  withConfig({ handoff: { autoClear: false } }, () => assert.equal(s.say('[topic: x] go').fork, undefined));
+  writeSession('sw-auto', { lastPromptAt: Date.now() + 1000 }); // the turn is still running
+  assert.equal(s.say('[topic: x] go').fork, undefined);
+});
+
+test('a clear at the limit loads no handoff for new work, only a note on how to get it', () => {
+  const s = topicSession('sw-limit', { added: 200000, saved: true });
+  const message = 'write a script that renames my holiday photos';
+  const asked = s.say(message);
+  assert.ok(asked.clear && asked.classify);
+  assert.equal(s.say(message, { label: OTHER }).clear, true);
+  link({ session_id: 'sw-limit-new', from: 'sw-limit' });
+  const text = say('sw-limit-new', s.repo, message);
+  assert.doesNotMatch(text, /restored the handoff/);
+  assert.match(text, new RegExp(`saved as "${s.topic}"[\\s\\S]*Should the door be blue or green`));
+  // the same work: the handoff comes along as before, and no old note is left
+  assert.equal(s.say(message, { label: OTHER }).clear, true);
+  assert.equal(s.say('which colour did we choose again?', { label: SAME }).clear, true);
+  link({ session_id: 'sw-limit-same', from: 'sw-limit' });
+  assert.match(say('sw-limit-same', s.repo, 'which colour did we choose again?'), new RegExp(`restored the handoff "${s.topic}"`));
+});
+
+test('a /clear the user types saves the work first, unless it is saved already or there is hardly any', () => {
+  const s = topicSession('end-clear');
+  const plan = endPlan(s.input);
+  assert.match(plan.fork, /about to clear/);
+  assert.equal(endSave({ ...s.input, summary: 'NOTHING' }).saved, false);
+  assert.deepEqual(endSave({ ...s.input, summary: `=== TOPIC: ${s.topic}\n${section('Paint the door', 'dry it')}` }), { saved: true, names: [s.topic] });
+  assert.match(handoffText(s.topic), /just before a \/clear/);
+  assert.deepEqual(endPlan(topicSession('end-saved', { saved: true }).input), {});
+  assert.deepEqual(endPlan(topicSession('end-small', { added: 3000 }).input), {});
+  withConfig({ handoff: { saveOnClear: false } }, () => assert.deepEqual(endPlan(topicSession('end-off').input), {}));
+});
+
+// ---- a session that was closed is saved in the background (scripts/end-save.js) ----
+const { digest, endSave: saveClosed, lostSessions, programOf, waitForSaves } = require('../scripts/end-save');
+const { spawnSync: run } = require('node:child_process');
+
+function records(name, list) {
+  const file = path.join(root, name);
+  fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return file;
+}
+
+test('the program of a running process is found, for a claude that is not on the PATH', () => {
+  const same = (a, b) => assert.equal(path.basename(a).toLowerCase(), path.basename(b).toLowerCase());
+  same(programOf(process.pid), process.execPath);
+  assert.equal(programOf(run(process.execPath, ['-e', '']).pid), '');
+});
+
+test('the short form of a conversation holds messages and edits, no tool output', () => {
+  const file = records('digest.jsonl', [
+    { type: 'user', message: { role: 'user', content: 'paint the door <system-reminder>hidden</system-reminder>' } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'I paint it.' }, { type: 'tool_use', id: '1', name: 'Edit', input: { file_path: 'C:\\x\\door.js', new_string: 'SECRET CODE' } }, { type: 'tool_use', id: '2', name: 'Read', input: { file_path: 'y' } }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: '1', content: 'LONG OUTPUT' }] } },
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'SUBAGENT' }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } },
+  ]);
+  assert.equal(digest(file), 'User:\npaint the door\n\nAssistant:\nI paint it.\n[Edit C:/x/door.js]\nDone.');
+  const many = Array.from({ length: 200 }, (_, i) => [{ type: 'user', message: { role: 'user', content: `request ${i}` } }, { type: 'assistant', message: { content: [{ type: 'text', text: `${i} ${'x'.repeat(2400)}` }] } }]).flat();
+  const text = digest(records('digest-long.jsonl', many));
+  assert.ok(text.length < 125000, `${text.length}`);
+  assert.match(text, /request 0\n/); // old requests stay, old answers go
+  assert.match(text, /request 199\n/);
+});
+
+test('a closed session with two topics is saved as two handoffs, once', async () => {
+  const s = topicSession('close-two');
+  let prompt = '';
+  let asked = 0;
+  const answer = (text) => async (exe, p) => {
+    prompt = p;
+    asked += 1;
+    return text;
+  };
+  const files = await saveClosed('close-two', answer(`=== TOPIC: close-listing\n${section('Sell it', 'write')}\n\n=== TOPIC: ${s.topic}\n${section('Paint the door', 'dry it')}`));
+  assert.match(prompt, /<conversation>[\s\S]*paint the door/);
+  assert.match(prompt, /The conversation at the end of this message is over/);
+  assert.equal(files.length, 2);
+  assert.match(handoffText('close-listing'), /after the session was closed/);
+  assert.ok(fs.statSync(files[0]).mtimeMs > fs.statSync(files[1]).mtimeMs); // "continue" loads the latest work
+  assert.match(handoffText(s.topic), /dry it/);
+  assert.deepEqual(await saveClosed('close-two', answer('x')), []); // saved already
+  assert.equal(asked, 1);
+
+  for (const [id, opts] of [['close-small', { added: 3000 }], ['close-done', { saved: true }]]) {
+    topicSession(id, opts);
+    await saveClosed(id, answer('x'));
+  }
+  assert.equal(asked, 1);
+  topicSession('close-fails');
+  for (let i = 0; i < 4; i++) assert.deepEqual(await saveClosed('close-fails', answer('')), []);
+  assert.equal(asked, 3); // tried twice, then left alone
+  topicSession('close-resumed');
+  const late = async () => {
+    writeSession('close-resumed', { lastPromptAt: Date.now() });
+    return `=== TOPIC: late\n${section('a', 'b')}`;
+  };
+  assert.deepEqual(await saveClosed('close-resumed', late), []); // the user went on in the meantime
+});
+
+test('a killed session is found by the next one of its project, a running or scripted one is not', () => {
+  const dead = run(process.execPath, ['-e', '']).pid;
+  const s = topicSession('lost-dead');
+  const mine = (patch) => {
+    writeSession('lost-dead', { pid: dead, project: projectRoot(s.repo), entrypoint: 'claude-vscode', closeTries: 0, ...patch });
+    return lostSessions(projectRoot(s.repo), 'self');
+  };
+  assert.deepEqual(mine({}), ['lost-dead']);
+  assert.deepEqual(mine({ pid: process.pid }), []);
+  assert.deepEqual(mine({ pid: 0 }), []);
+  assert.deepEqual(mine({ entrypoint: 'sdk-cli' }), []);
+  assert.deepEqual(mine({ closeTries: 2 }), []);
+  mine({});
+  assert.deepEqual(lostSessions(projectRoot(freshProject('lost-elsewhere')), 'self'), []);
+  withConfig({ handoff: { saveOnClose: false } }, () => assert.deepEqual(lostSessions(projectRoot(s.repo), 'self'), []));
+});
+
+test('the first message waits for a running save of its project, never for a dead one', () => {
+  const repo = freshProject('wait-save');
+  const dir = path.join(root, 'saving');
+  const took = (marker) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'w.json'), JSON.stringify({ root: projectRoot(repo), pid: process.pid, at: Date.now(), ...marker }));
+    const t = Date.now();
+    waitForSaves(repo, 900);
+    return Date.now() - t;
+  };
+  try {
+    assert.ok(took({}) >= 900);
+    assert.ok(took({ pid: run(process.execPath, ['-e', '']).pid }) < 400);
+    assert.ok(took({ root: projectRoot(freshProject('wait-other')) }) < 400);
+  } finally {
+    fs.rmSync(path.join(dir, 'w.json'));
+  }
 });

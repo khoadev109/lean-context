@@ -373,6 +373,25 @@ const MATCH_LEAD = 2;
 // Below it (one common word, such as "claude") only a message that says "continue" loads it.
 const MATCH_ALONE = 4;
 
+/**
+ * The handoff of another topic that the message names (its whole name, or two words of it) more clearly than the one just
+ * cleared and than any other, or null. Words of a goal alone never count: the message usually goes on with the cleared work.
+ */
+function otherTopic(prompt, cleared, rows) {
+  if (prompt.startsWith('/') || isContinue(prompt)) return null; // the name of a command is not a topic
+  const scored = rows.filter((r) => r.name !== cleared.name).map((r) => ({ r, score: topicScore(prompt, r) })).sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  if (!best || topicScore(prompt, { name: best.r.name, goal: '' }) < MATCH_ALONE) return null;
+  const next = Math.max(topicScore(prompt, cleared), scored[1] ? scored[1].score : 0);
+  return best.score - next >= MATCH_LEAD ? best.r : null;
+}
+
+/** True when this first message will load a handoff: it says "continue", has a tag or names one. */
+function wantsHandoff(prompt, cwd) {
+  const own = ownText(prompt);
+  return isContinue(own) || Boolean(topicTag(prompt)) || listHandoffs({ root: projectRoot(cwd), strict: true }).some((r) => topicScore(own, r) >= MATCH_ALONE);
+}
+
 /** Text for a first message that fits several handoffs: nothing is loaded, the user chooses. */
 function choiceText(rows, now, unsaved) {
   return [
@@ -407,9 +426,25 @@ function pickByTag(name, root, now, cfg, room) {
 }
 
 /**
+ * First message after a clear for a change of topic (scripts/switch.js): only the handoff of the new topic is loaded, if it has
+ * one. `row`: the handoff of the work before; it is named, not loaded.
+ */
+function switchedText({ id, row, reply, to, root, room, now, cfg }) {
+  const pick = (to.name && listHandoffs({ root, strict: true }).find((r) => r.name === to.name)) || null;
+  writeSession(id, { topic: pick ? pick.name : '', loaded: pick ? pick.name : '' });
+  const back = row
+    ? `The work before the clear is saved as "${row.name}" (${row.goal.slice(0, 160)}) and is not loaded. Only if the message goes on with that work, call the Skill tool with skill "lean-context:pickup" and "${row.name}" before you start.${reply ? `\nThe end of the last reply before the clear, to help you tell:\n<last_reply>\n${reply}\n</last_reply>` : ''}`
+    : '';
+  const why = 'because the user\'s message turns to this topic. lean-context had just saved and cleared a session about other work (the user did not type /clear)';
+  if (pick) return `${restoreText(pick, now, cfg, why, [], Math.min(room, cfg.maxChars) - back.length - 2)}\n\n${back}`.trim();
+  return ['lean-context cleared the session before this message, because it starts another topic (the user did not type /clear). No handoff was loaded: treat the message as new work.', back].filter(Boolean).join('\n');
+}
+
+/**
  * Context text for the FIRST user message of a session, or ''. In this order: a [topic: name] tag, a handoff that the
  * message names clearly enough (when several fit about equally: their names, and the user chooses), then "continue" (the session
- * just cleared, else the newest handoff). Anything else loads nothing.
+ * just cleared, else the newest handoff). Anything else loads nothing. After an automatic clear the cleared handoff is loaded,
+ * unless the message clearly names another one (otherTopic).
  */
 function topicPickup(input, now = Date.now(), cfg = loadConfig().handoff, room = cfg.maxChars) {
   const prompt = String(input.prompt || '').trim();
@@ -435,22 +470,31 @@ function topicPickup(input, now = Date.now(), cfg = loadConfig().handoff, room =
     return tag === state.loaded ? '' : pickByTag(tag, root, now, cfg, room);
   }
 
-  // The session was cleared for the user (scripts/autoclear.js): this message belongs to that conversation, whatever its words are.
+  const maxAge = cfg.pointerDays * 24 * 3600 * 1000;
+  const rows = listHandoffs({ root, strict: true }).filter((r) => now - r.mtime <= maxAge);
+
+  // The session was cleared for the user (scripts/autoclear.js): this message goes on with that conversation, unless it clearly names another handoff.
   if (state.cleared && state.cleared.auto) {
-    const { topic, reply } = state.cleared;
+    const { topic, reply, to } = state.cleared;
     const row = listHandoffs({ all: true }).find((r) => r.name === topic);
+    if (to) return switchedText({ id, row, reply, to, root, room, now, cfg });
     if (row) {
       const seen = reply
         ? `\n\nThe last thing you wrote to the user before the clear (their message may answer it; do not repeat it):\n<last_reply>\n${reply}\n</last_reply>`
         : '';
-      writeSession(id, { topic, loaded: topic });
-      const why = 'because lean-context just cleared the session after saving it; the user did not type /clear and expects the conversation to go on';
-      return restoreText(row, now, cfg, why, [], Math.min(room, cfg.maxChars) - seen.length) + seen;
+      const other = otherTopic(own, row, rows);
+      const pick = other || row;
+      writeSession(id, { topic: pick.name, loaded: pick.name });
+      const why = other
+        ? `because the user's message names it. lean-context had just cleared a session about "${topic}" (the user did not type /clear)`
+        : 'because lean-context just cleared the session after saving it; the user did not type /clear and expects the conversation to go on';
+      const back = other
+        ? `\n\nIf the message goes on with "${topic}" instead, call the Skill tool with skill "lean-context:pickup" and "${topic}" before you start.`
+        : '';
+      return restoreText(pick, now, cfg, why, [], Math.min(room, cfg.maxChars) - back.length - seen.length) + back + seen;
     }
   }
 
-  const maxAge = cfg.pointerDays * 24 * 3600 * 1000;
-  const rows = listHandoffs({ root, strict: true }).filter((r) => now - r.mtime <= maxAge);
   const unsaved = listSnapshots({ root });
   let pick = null;
   let why = '';
@@ -522,4 +566,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { listSnapshots, noteCleared, ownText, pruneSnapshots, topicTag, topicPickup, topicScore, isContinue, autoPickup, handoffDir, projectRoot, handoffName, parseHandoff, sameProject, listHandoffs, table };
+module.exports = { otherTopic, wantsHandoff, listSnapshots, noteCleared, ownText, pruneSnapshots, topicTag, topicPickup, topicScore, isContinue, autoPickup, handoffDir, projectRoot, handoffName, parseHandoff, sameProject, listHandoffs, table };

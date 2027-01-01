@@ -135,4 +135,4 @@ function updateFile(file, patch, info) {
   return out.join('\n');
 }
 
-module.exports = { applyPatch, updateFile };
+module.exports = { applyPatch, item, split, title, trimBlank, updateFile };

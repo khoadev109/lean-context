@@ -41,6 +41,34 @@ function contextTokens(transcriptPath) {
   return 0;
 }
 
+/** Context size of the first request of the conversation: what was there before any work. 0 when unknown. */
+function startTokens(transcriptPath) {
+  let text = '';
+  try {
+    const fd = fs.openSync(transcriptPath, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 2 * 1024 * 1024));
+      fs.readSync(fd, buf, 0, buf.length, 0);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return 0;
+  }
+  for (const line of text.split('\n')) {
+    if (!line.includes('"usage"')) continue;
+    try {
+      const rec = JSON.parse(line);
+      const u = rec.message && rec.message.usage;
+      if (u && !rec.isSidechain) return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    } catch {
+      // a line that is not JSON: keep looking
+    }
+  }
+  return 0;
+}
+
 const k = (n) => `${Math.round(n / 1000)}k`;
 
 // A turn that started over the limit was already told to save at its end; it is asked again in the middle once it grew this much.
@@ -57,6 +85,16 @@ function handoffTime(state) {
 
 /** True when the handoff of this session's topic was saved after the last message was sent. */
 const savedThisTurn = (state) => Boolean(state.lastPromptAt) && handoffTime(state) >= state.lastPromptAt;
+
+// As many names as the handoff skill prints (handoff.js context --names).
+const MAX_NAMES = 20;
+
+/** What Claude has to know to choose the name: one handoff per topic, and the saved handoffs of this project, so that known work goes into its own file. */
+function knownNames(cwd) {
+  const names = listHandoffs({ root: projectRoot(cwd), strict: true }).slice(0, MAX_NAMES).map((r) => r.name);
+  const several = ' If this session worked on several topics, save each in its own handoff, the latest work last.';
+  return several + (names.length ? ` Existing handoffs of this project: ${names.join(', ')}. If the work belongs to one of them, use that name and not a new one; do not reuse a name for another topic.` : '');
+}
 
 const skillName = (state) => (state.topic ? ` with "${state.topic}" as its argument (another short lowercase-dash name if the work moved to another topic)` : ' with a short lowercase-dash topic name as its argument');
 
@@ -81,7 +119,7 @@ function midTurn(input) {
   if (savedThisTurn(state)) return ''; // saved already: ask again only after the next step
   return [
     `lean-context: the context grew to about ${k(tokens)} tokens (limit ${k(cfg.autoSaveTokens)}) in the middle of this turn, and a compaction would lose detail.`,
-    `Before your next step, call the Skill tool with skill "lean-context:handoff"${skillName(state)}. Then go on with the task at once: do not stop, do not ask, and do not report the save separately.`,
+    `Before your next step, call the Skill tool with skill "lean-context:handoff"${skillName(state)}.${knownNames(input.cwd)} Then go on with the task at once: do not stop, do not ask, and do not report the save separately.`,
   ].join(' ');
 }
 
@@ -102,7 +140,7 @@ function stopReason(input) {
     tokens < cfg.autoSaveTokens
       ? 'lean-context: the conversation was compacted and the handoff does not cover the work since then.'
       : `lean-context: the context is about ${k(tokens)} tokens (limit ${k(cfg.autoSaveTokens)}) and the handoff does not cover the latest work.`,
-    `Call the Skill tool with skill "lean-context:handoff"${skillName(state)} now.`,
+    `Call the Skill tool with skill "lean-context:handoff"${skillName(state)} now.${knownNames(input.cwd)}`,
     clears
       ? 'Then tell the user in one line that the work is saved and that their next message starts in a clean session by itself; keep any question you just asked them.'
       : 'Then tell the user in one line to type /clear; keep any question you just asked them.',
@@ -128,9 +166,7 @@ function autoHandoff(input) {
   if (last && tokens < last + cfg.reminderStepTokens) return '';
   writeSession(id, { last: tokens });
 
-  const root = projectRoot(input.cwd);
-  const names = listHandoffs({ root, strict: true }).slice(0, 5).map((r) => r.name);
-  const known = names.length ? ` Existing handoffs of this project: ${names.join(', ')}; reuse a name only if this is the same topic (the skill then updates that file).` : '';
+  const known = knownNames(input.cwd);
   const topic = state.topic ? ` The topic of this session is "${state.topic}": use that name unless the work moved to another topic.` : '';
   if (cfg.autoHandoff === 'suggest') {
     return `lean-context: the context is now about ${k(tokens)} tokens, so every turn is getting expensive. After you answer this message, add one line suggesting the user save a handoff (/lean-context:handoff <topic>), then /clear.`;
@@ -145,4 +181,4 @@ function autoHandoff(input) {
   ].join(' ');
 }
 
-module.exports = { contextTokens, autoHandoff, midTurn, stopReason, savedThisTurn, handoffTime };
+module.exports = { contextTokens, startTokens, autoHandoff, midTurn, stopReason, savedThisTurn, handoffTime };

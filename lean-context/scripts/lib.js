@@ -68,7 +68,14 @@ const DEFAULTS = {
     // autoClear: once the last turn ended with a saved handoff, the next message starts in a clean session (scripts/autoclear.js):
     // when the context passed autoSaveTokens, after a compaction, or after a pause of coldMinutes (the prompt cache has expired) from coldMinTokens on.
     // Needs autoPickup, topicPickup and autoSnapshot.
-    autoClear: true, coldMinutes: 60, coldMinTokens: 50000 },
+    autoClear: true, coldMinutes: 60, coldMinTokens: 50000,
+    // topicSwitch: a message on another topic starts in a clean session, whatever the size (scripts/switch.js). 'auto': a [topic: name]
+    // tag, the name of another handoff, or a small model that compares the message with the work so far, once the conversation has
+    // added switchMinTokens; 'named': only the first two; 'off'. saveOnClear: a /clear the user types saves the work first, when it has
+    // unsaved edits or added switchMinTokens. Both need autoHandoff 'auto' and compactHandoff; topicSwitch also needs autoClear.
+    // saveOnClose: when a session ends in any other way (window closed, /exit, killed), a background `claude -p` on closeModel writes
+    // its handoffs from a short form of the conversation (scripts/end-save.js).
+    topicSwitch: 'auto', switchMinTokens: 20000, saveOnClear: true, saveOnClose: true, closeModel: 'sonnet' },
   // The rule that lets Claude start the plugin's subagents by itself (scripts/delegate.js, sent at session start):
   // read = code-reader, test = test-runner, review = code-reviewer.
   delegate: { enabled: true, read: true, test: true, review: true },

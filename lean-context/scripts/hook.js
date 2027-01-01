@@ -1,18 +1,21 @@
 'use strict';
 // Hook dispatcher of the lean-context plugin. Usage: node hook.js <event>
 // Events: bash-pre, read-pre, mcp-post, session-start (auto pickup of a handoff, delegation rule), prompt-submit (topic pickup, auto handoff),
-// stop (auto snapshot), session-end; clear-check and clear-link are asked by the module hooks/auto-clear.ts.
+// stop (auto snapshot), session-end; clear-*, switch-save, compact-* and end-* are asked by the module hooks/auto-clear.ts.
 // Input: the hook JSON on stdin. Output: the hook JSON on stdout (nothing = no change).
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { autoPickup, noteCleared, ownText, pruneSnapshots, topicPickup } = require('./handoff');
-const { autoHandoff, midTurn, stopReason, savedThisTurn, handoffTime } = require('./autosave');
-const { check, link, lastReply } = require('./autoclear');
+const { autoPickup, noteCleared, ownText, projectRoot, pruneSnapshots, topicPickup, wantsHandoff } = require('./handoff');
+const { autoHandoff, midTurn, stopReason } = require('./autosave');
+const { link, lastReply } = require('./autoclear');
 const { snapshot } = require('./snapshot');
 const { delegateRule } = require('./delegate');
 const { HOOK_TEXT_CAP, writeSession, fwd, loadConfig, sessionDir, slug, storeRoot, addStat, readSession } = require('./lib');
-const { compactRecord, compactHandoff, handoffPrompt } = require('./compact-record');
+const { compactRecord, compactHandoff } = require('./compact-record');
+const { handoffPrompt, topicGuide } = require('./topics');
+const { decide, endPlan, endSave, isCurrent, switchSave } = require('./switch');
+const { GUARD, noteProgram, onSessionEnd, saveLostSessions, waitForSaves } = require('./end-save');
 
 function readInput() {
   try {
@@ -175,6 +178,7 @@ function sessionStart(input = {}) {
   pruneSnapshots(cfg.handoff.pointerDays * 24 * 3600 * 1000);
   // The next prompt can already be over the limit again, so autoHandoff cannot see the compaction from the size alone.
   if (input.source === 'compact') writeSession(input.session_id, { last: 0, midMark: 0, promptTokens: 0 });
+  if (input.source === 'startup' || input.source === 'clear') saveLostSessions(input);
   const record = input.source === 'compact' ? readSession(input.session_id).beforeCompact : '';
   // One hook text for both, so a fully loaded handoff leaves room for the rule.
   const rule = delegateRule(input.source, cfg.delegate);
@@ -204,7 +208,7 @@ function preCompact(input = {}) {
     writeSession(input.session_id, { beforeCompact: file });
   }
   if (!cfg.compactGuide) return null;
-  return { rawText: COMPACT_GUIDE };
+  return { rawText: `${COMPACT_GUIDE}\n${topicGuide(input.session_id || 'unknown', projectRoot(input.cwd))}` };
 }
 
 const compactSaves = () => {
@@ -217,17 +221,19 @@ const RETRY_MS = 2 * 60 * 1000;
 // Before a compaction (hooks/auto-clear.ts): what to ask the fork, or {} when there is nothing to write.
 function compactPlan(input = {}) {
   const id = input.session_id || 'unknown';
+  const { transcript } = readSession(id);
+  if (transcript) snapshot({ ...input, transcript_path: transcript }); // a handoff that Claude saved in this turn has set the topic
   const state = readSession(id);
   // A compaction that did not finish is tried again: the handoff of a moment ago still holds (PostCompact resets the mark).
   if (state.savedAhead && Date.now() - state.savedAhead < RETRY_MS) return {};
   writeSession(id, { savedAhead: 0 });
   if (!compactSaves()) return {};
   // Between turns, with Claude's own handoff of the last turn up to date: keep it, and pay for no second one.
-  if (state.lastStopAt >= state.lastPromptAt && savedThisTurn(state) && !state.snapFile && handoffTime(state) !== state.compactedMtime) {
+  if (isCurrent(state)) {
     writeSession(id, { savedAhead: Date.now(), compactedAt: Date.now() });
     return {};
   }
-  return { prompt: handoffPrompt(state) };
+  return { prompt: handoffPrompt(id, { root: state.project || projectRoot(input.cwd) }) };
 }
 
 function compactSave(input = {}) {
@@ -260,10 +266,17 @@ const COMPACT_GUIDE = [
   'Keep exact file paths, identifiers and commands. Drop exploration that led nowhere and tool output.',
 ].join('\n');
 
+const SAVE_WAIT_MS = 40 * 1000; // below the timeout of this hook in hooks.json
+
 function promptSubmit(input) {
   const own = ownText(input.prompt).replace(/\s+/g, ' ');
   if (own && !own.startsWith('/')) writeSession(input.session_id, { lastPrompt: own.slice(0, 300) });
-  writeSession(input.session_id, { lastPromptAt: Date.now(), transcript: input.transcript_path || '' });
+  const { firstSeen } = readSession(input.session_id);
+  // The session that was closed a moment ago may still be writing the handoff this message asks for.
+  if (!firstSeen && wantsHandoff(input.prompt, input.cwd)) waitForSaves(input.cwd, SAVE_WAIT_MS);
+  const { CLAUDE_PID, CLAUDE_CODE_ENTRYPOINT: entrypoint = '', CLAUDE_CODE_EXECPATH: exe } = process.env;
+  writeSession(input.session_id, { lastPromptAt: Date.now(), transcript: input.transcript_path || '', cwd: input.cwd, pid: Number(CLAUDE_PID) || 0, entrypoint, ...(exe ? { exe } : {}), closeTries: 0 });
+  if (!firstSeen) noteProgram(input.session_id);
   // Both texts go out as one string, so the pickup gets the room the other one leaves.
   const cfg = loadConfig().handoff;
   const save = autoHandoff(input);
@@ -289,6 +302,7 @@ function toolPost(input) {
 }
 
 function sessionEnd(input) {
+  onSessionEnd(input); // first: Claude Code may stop this hook after 1.5 seconds
   try {
     snapshot(input);
   } catch {
@@ -317,13 +331,16 @@ const handlers = {
   'compact-cancel': compactCancel,
   stop,
   'session-end': sessionEnd,
-  'clear-check': (input) => check(input),
+  'clear-check': (input) => decide(input),
+  'switch-save': (input) => switchSave(input),
+  'end-plan': (input) => endPlan(input),
+  'end-save': (input) => endSave(input),
   'clear-link': (input) => link(input),
 };
 
 function main() {
   const handler = handlers[process.argv[2]];
-  if (!handler) return;
+  if (!handler || process.env[GUARD]) return;
   try {
     const out = handler(readInput());
     if (out && out.rawText) process.stdout.write(out.rawText);
