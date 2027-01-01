@@ -17,5 +17,5 @@ coverage/
 .env
 .env.*
 
-# Data the plugin writes, if LEAN_CONTEXT_DIR points inside the repo
-.lean-context/
+# Data the plugin writes, if AI_LEAN_CONTEXT_DIR points inside the repo
+.ai-lean-context/

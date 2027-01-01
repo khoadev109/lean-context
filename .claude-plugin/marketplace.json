@@ -1,11 +1,11 @@
 {
-  "name": "lean-context",
-  "owner": { "name": "lean-context" },
-  "metadata": { "description": "The lean-context plugin for Claude Code." },
+  "name": "ai-lean-context",
+  "owner": { "name": "ai-lean-context" },
+  "metadata": { "description": "The ai-lean-context plugin for Claude Code." },
   "plugins": [
     {
-      "name": "lean-context",
-      "source": "./lean-context",
+      "name": "ai-lean-context",
+      "source": "./ai-lean-context",
       "description": "For Claude Code. Keeps long command output and big MCP results out of the context. Saves the work as a handoff when the context gets large or is compacted, then clears the session and loads the handoff again. Keeps each session to one topic, each with its own handoff."
     }
   ]

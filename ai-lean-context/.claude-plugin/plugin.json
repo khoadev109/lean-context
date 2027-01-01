@@ -1,0 +1,6 @@
+{
+  "name": "ai-lean-context",
+  "version": "1.2.0",
+  "description": "For Claude Code. Keeps long command output and big MCP results out of the context; the full text stays in a local file. Saves the work as a handoff when the context gets large or is compacted, then clears the session and loads the handoff again. Keeps each session to one topic: a change of topic starts a clean session, and every topic has its own handoff. Lets Claude start its code-reader, test-runner and code-reviewer subagents by itself.",
+  "license": "MIT"
+}
