@@ -20,22 +20,37 @@ In a measured 34-message session the largest context went from about 180k–220k
 
 There are two ways. Use one of them, not both.
 
-**With npm, one command for every supported tool on your computer:**
+| | Sets it up in | Choose it when |
+|---|---|---|
+| [1. As a plugin](#1-as-a-plugin-in-one-tool) | One tool, with that tool's own commands | You use one tool, or want it in that one only |
+| [2. With npm](#2-with-npm-in-every-tool) | Every supported tool on your computer, with one command | You use more than one tool, or want one command for all of them |
+
+Claude Code is the only supported tool today. Codex is planned.
+
+### 1. As a plugin, in one tool
+
+**Claude Code:** type these two commands in a session:
+
+```text
+/plugin marketplace add khoadev109/ai-lean-context
+/plugin install ai-lean-context@ai-lean-context
+```
+
+**Codex:** planned.
+
+### 2. With npm, in every tool
+
+Run this in a terminal:
 
 ```bash
 npx ai-lean-context install
 ```
 
-It finds the tools, copies the plugin to `~/.ai-lean-context` and sets it up in each of them. Run `npx ai-lean-context@latest install` to update and `npx ai-lean-context uninstall` to remove it.
+It finds the supported tools on your computer and sets the plugin up in each of them. To update, or to add a tool that became supported later, run `npx ai-lean-context@latest install`. To remove it, run `npx ai-lean-context uninstall`.
 
-**As a plugin, with the commands of the tool itself:**
+### After the install
 
-| Tool | Commands |
-|---|---|
-| Claude Code | `/plugin marketplace add khoadev109/ai-lean-context`, then `/plugin install ai-lean-context@ai-lean-context` |
-| Codex | planned |
-
-Then start a new session. You need [Node.js](https://nodejs.org) on your `PATH`. It has been tested on Windows 11 only.
+Start a new session. Both ways need [Node.js](https://nodejs.org) on your `PATH`. It has been tested on Windows 11 only.
 
 > **Note:** ai-lean-context runs `/clear` for you after it has saved a handoff, also when your message changes the topic. `/resume` opens the old conversation again.
 

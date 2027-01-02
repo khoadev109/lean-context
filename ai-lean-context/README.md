@@ -33,25 +33,9 @@ The automatic `/clear` needs a Claude Code version that loads hook modules. With
 
 ## Install
 
-Use one of the two ways, not both.
+There are two ways. Use one of them, not both: as a plugin in Claude Code only, or with npm in every supported tool at once.
 
-### With npm
-
-```bash
-npx ai-lean-context install
-```
-
-This sets the plugin up in every supported tool it finds on your computer. Today that is Claude Code; Codex is planned. It needs the `claude` command on your `PATH`. Without it, the command prints what to type inside Claude Code instead.
-
-| Command | What it does |
-|---|---|
-| `npx ai-lean-context install` | Copies the plugin to `~/.ai-lean-context/plugin` and installs it from there for all your projects |
-| `npx ai-lean-context status` | Shows the installed version and where it came from |
-| `npx ai-lean-context uninstall` | Removes the plugin and that copy |
-
-`--tool claude` limits a command to one tool. If you already installed the plugin in another way, `install` changes nothing and tells you so; `--force` switches to the npm package.
-
-### As a Claude Code plugin
+### 1. As a plugin, in Claude Code only
 
 In Claude Code:
 
@@ -68,6 +52,22 @@ claude plugin install ai-lean-context@ai-lean-context
 ```
 
 By default the plugin is installed for all your projects. Add `--scope project` to the last command to share it with one repository, or `--scope local` to use it only for yourself in that repository.
+
+### 2. With npm, in every supported tool
+
+```bash
+npx ai-lean-context install
+```
+
+This sets the plugin up in every supported tool it finds on your computer. Today that is Claude Code; Codex is planned, and the same command will cover it. It needs the `claude` command on your `PATH`. Without it, the command prints what to type inside Claude Code instead.
+
+| Command | What it does |
+|---|---|
+| `npx ai-lean-context install` | Copies the plugin to `~/.ai-lean-context/plugin` and installs it from there for all your projects |
+| `npx ai-lean-context status` | Shows the installed version and where it came from |
+| `npx ai-lean-context uninstall` | Removes the plugin and that copy |
+
+`--tool claude` limits a command to one tool. If you already installed the plugin in another way, `install` changes nothing and tells you so; `--force` switches to the npm package.
 
 ### After the install
 
