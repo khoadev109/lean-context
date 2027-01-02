@@ -15,7 +15,7 @@ A **handoff** is a short Markdown file with the goal, the changed files, the dec
 ## Requirements
 
 - Claude Code with plugin support. Tested with 2.1.316 and 2.1.358, see the table.
-- [Node.js](https://nodejs.org) on your `PATH`: the hooks run with `node`. Tested with Node 22. There are no npm packages to install.
+- [Node.js](https://nodejs.org) on your `PATH`: the hooks run with `node`. Tested with Node 22. The plugin itself needs no other npm packages.
 - Tested on Windows 11 only. macOS and Linux are untested.
 
 | Where | Tested |
@@ -33,6 +33,26 @@ The automatic `/clear` needs a Claude Code version that loads hook modules. With
 
 ## Install
 
+Use one of the two ways, not both.
+
+### With npm
+
+```bash
+npx ai-lean-context install
+```
+
+This sets the plugin up in every supported tool it finds on your computer. Today that is Claude Code; Codex is planned. It needs the `claude` command on your `PATH`. Without it, the command prints what to type inside Claude Code instead.
+
+| Command | What it does |
+|---|---|
+| `npx ai-lean-context install` | Copies the plugin to `~/.ai-lean-context/plugin` and installs it from there for all your projects |
+| `npx ai-lean-context status` | Shows the installed version and where it came from |
+| `npx ai-lean-context uninstall` | Removes the plugin and that copy |
+
+`--tool claude` limits a command to one tool. If you already installed the plugin in another way, `install` changes nothing and tells you so; `--force` switches to the npm package.
+
+### As a Claude Code plugin
+
 In Claude Code:
 
 ```text
@@ -47,9 +67,11 @@ claude plugin marketplace add khoadev109/ai-lean-context
 claude plugin install ai-lean-context@ai-lean-context
 ```
 
-Then start a new session, or run `/reload-plugins`. To check it, run `/ai-lean-context:stats`. Right after the install it says that there are no events yet.
+By default the plugin is installed for all your projects. Add `--scope project` to the last command to share it with one repository, or `--scope local` to use it only for yourself in that repository.
 
-By default the plugin is installed for all your projects. Add `--scope project` to the terminal command to share it with one repository, or `--scope local` to use it only for yourself in that repository.
+### After the install
+
+Start a new session, or run `/reload-plugins`. To check it, run `/ai-lean-context:stats`. Right after the install it says that there are no events yet.
 
 ### Try it from a clone
 
@@ -62,7 +84,13 @@ This loads the plugin for one session and installs nothing.
 
 ### Update
 
-Claude Code does not update third-party plugins by itself unless you turn that on.
+Installed with npm:
+
+```bash
+npx ai-lean-context@latest install
+```
+
+Installed as a plugin (Claude Code does not update third-party plugins by itself unless you turn that on):
 
 ```bash
 claude plugin marketplace update ai-lean-context
@@ -83,6 +111,10 @@ claude plugin install ai-lean-context@ai-lean-context
 To keep your settings and statistics, rename the folder `~/.claude/lean-context` to `~/.claude/ai-lean-context`. If you set `LEAN_CONTEXT_DIR`, rename that variable to `AI_LEAN_CONTEXT_DIR` instead. Your handoffs stay where they are, and the commands now start with `/ai-lean-context:`.
 
 ### Disable or uninstall
+
+Installed with npm: `npx ai-lean-context uninstall`. To turn the plugin off without removing it, use the first command below.
+
+Installed as a plugin:
 
 ```bash
 claude plugin disable ai-lean-context@ai-lean-context
@@ -332,6 +364,7 @@ The plugin's scripts make no network requests. Its side requests (writing a hand
 | Folder | Location |
 |---|---|
 | Data folder (`config.json`, output, notes, statistics) | `AI_LEAN_CONTEXT_DIR` if set, else `~/.claude/ai-lean-context` |
+| Copy of the plugin, only when installed with npm | `~/.ai-lean-context/plugin` |
 | Handoffs and snapshots | `handoff.dir` if set; else `handoff` inside `AI_LEAN_CONTEXT_DIR` if set; else `~/.claude/handoff` |
 
 To keep the data somewhere else, for example on another drive, set the environment variable `AI_LEAN_CONTEXT_DIR`. You can set it for Claude Code only, in `~/.claude/settings.json`:
@@ -363,9 +396,10 @@ A handoff describes your work and is stored outside your repository. Claude is t
 
 ## Development
 
+In the root of the repository:
+
 ```bash
-cd ai-lean-context
-node --test test/ai-lean-context.test.js
+npm test
 claude plugin validate .
 ```
 
@@ -373,7 +407,7 @@ The tests write their files under `AI_LEAN_CONTEXT_DIR` if it is set, else under
 
 With `--plugin-dir` or a marketplace added from a local folder, Claude Code reads the plugin straight from that folder. Changes to the scripts apply at once, also in open sessions. Changes to hooks, skills and agents apply from the next session or after `/reload-plugins`.
 
-Raise `version` in `.claude-plugin/plugin.json` for each release, otherwise installed copies do not update.
+For each release, raise the version in `package.json`, in `.claude-plugin/plugin.json` of the plugin and in the table of the root `README.md`; a test checks that they are the same. Otherwise installed copies do not update. `npm publish` runs the tests first.
 
 ## License
 

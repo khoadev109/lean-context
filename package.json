@@ -1,0 +1,17 @@
+{
+  "name": "ai-lean-context",
+  "version": "1.2.0",
+  "description": "Keeps the main conversation of an AI coding tool small: long output stays in a file, the work is saved as a handoff and continues in a clean session. One command installs it. For Claude Code.",
+  "keywords": ["claude-code", "claude-code-plugin", "claude", "ai-coding", "context", "tokens", "handoff", "hooks", "subagents"],
+  "license": "MIT",
+  "homepage": "https://github.com/khoadev109/ai-lean-context#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/khoadev109/ai-lean-context.git" },
+  "bugs": { "url": "https://github.com/khoadev109/ai-lean-context/issues" },
+  "bin": { "ai-lean-context": "bin/ai-lean-context.js" },
+  "files": ["bin", "installer", ".claude-plugin", "ai-lean-context", "!ai-lean-context/test"],
+  "scripts": {
+    "test": "node --test test/installer.test.js ai-lean-context/test/ai-lean-context.test.js",
+    "prepublishOnly": "npm test"
+  },
+  "engines": { "node": ">=18.17" }
+}

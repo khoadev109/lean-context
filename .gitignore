@@ -19,3 +19,6 @@ coverage/
 
 # Data the plugin writes, if AI_LEAN_CONTEXT_DIR points inside the repo
 .ai-lean-context/
+
+# Packed npm package
+*.tgz

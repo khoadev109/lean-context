@@ -18,14 +18,24 @@ In a measured 34-message session the largest context went from about 180k–220k
 
 ## Install
 
-In Claude Code:
+There are two ways. Use one of them, not both.
 
-```text
-/plugin marketplace add khoadev109/ai-lean-context
-/plugin install ai-lean-context@ai-lean-context
+**With npm, one command for every supported tool on your computer:**
+
+```bash
+npx ai-lean-context install
 ```
 
-Then start a new session, or run `/reload-plugins`. The plugin needs [Node.js](https://nodejs.org) on your `PATH`. It has been tested on Windows 11 only.
+It finds the tools, copies the plugin to `~/.ai-lean-context` and sets it up in each of them. Run `npx ai-lean-context@latest install` to update and `npx ai-lean-context uninstall` to remove it.
+
+**As a plugin, with the commands of the tool itself:**
+
+| Tool | Commands |
+|---|---|
+| Claude Code | `/plugin marketplace add khoadev109/ai-lean-context`, then `/plugin install ai-lean-context@ai-lean-context` |
+| Codex | planned |
+
+Then start a new session. You need [Node.js](https://nodejs.org) on your `PATH`. It has been tested on Windows 11 only.
 
 > **Note:** ai-lean-context runs `/clear` for you after it has saved a handoff, also when your message changes the topic. `/resume` opens the old conversation again.
 
