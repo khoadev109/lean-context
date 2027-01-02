@@ -106,12 +106,19 @@ test('bash-pre keeps the other fields of the tool input', () => {
   assert.equal(r.hookSpecificOutput.updatedInput.timeout, 5000);
 });
 
+/** Claude Code runs commands in Git Bash. On Windows a plain `bash` can be the one of WSL, which knows neither these paths nor this node. */
+function bashPath() {
+  if (process.platform !== 'win32') return 'bash';
+  const gitCore = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(); // <Git>/mingw64/libexec/git-core
+  return process.env.CLAUDE_CODE_GIT_BASH_PATH || path.join(gitCore, '..', '..', '..', 'bin', 'bash.exe');
+}
+
 test('wrapped command runs in bash: exit code kept, output summarized, cwd group kept', () => {
   const file = path.join(root, 'wrap.log');
   const summarizer = path.join(__dirname, '..', 'scripts', 'summarize.js');
   const cmd = `node -e "for(let i=0;i<400;i++)console.log('noise '+i);console.log('boom: error here');process.exit(3)"`;
   const script = wrapCommand(cmd, file, summarizer) + '\necho "rc=$?"';
-  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: process.env });
+  const r = spawnSync(bashPath(), ['-c', script], { encoding: 'utf8', env: process.env });
   assert.match(r.stdout, /error here/);
   assert.match(r.stdout, /rc=3/);
   assert.ok(r.stdout.length < 3000, `output was ${r.stdout.length} chars`);
@@ -122,7 +129,7 @@ test('wrapped command runs in bash: exit code kept, output summarized, cwd group
 test('wrapped command with a short output shows it whole', () => {
   const file = path.join(root, 'short.log');
   const summarizer = path.join(__dirname, '..', 'scripts', 'summarize.js');
-  const r = spawnSync('bash', ['-c', wrapCommand('echo hello', file, summarizer)], { encoding: 'utf8', env: process.env });
+  const r = spawnSync(bashPath(), ['-c', wrapCommand('echo hello', file, summarizer)], { encoding: 'utf8', env: process.env });
   assert.equal(r.stdout.trim(), 'hello');
   assert.equal(r.status, 0);
 });
